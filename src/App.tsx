@@ -18,6 +18,7 @@ import {
   MagnifyingGlassIcon,
   OpenInNewWindowIcon,
   PlusCircledIcon,
+  ReloadIcon,
   StarFilledIcon,
   StarIcon,
   UploadIcon,
@@ -148,7 +149,12 @@ const PullRequestsDialog = lazy(() => import("./PullRequestsDialog"));
 const MovePathDialog = lazy(() => import("./MovePathDialog"));
 import { buildTributaryItems } from "./historyGroups";
 import {
+  activityEvent,
+  emitActivity,
+  formatElapsed,
+  nextOperationId,
   operationEvent,
+  type ActivityState,
   type OperationKey,
   type OperationReport,
   type OperationStatus,
@@ -227,6 +233,11 @@ function App() {
   const [operationResults, setOperationResults] = useState<OperationResult[]>(
     [],
   );
+  const [activeActivities, setActiveActivities] = useState<
+    { id: string; label: string; detail?: string; startedAt: number }[]
+  >([]);
+  const operationStartMapRef = useRef<Map<string, number>>(new Map());
+  const busyStartRef = useRef<number | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [stashOpen, setStashOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
@@ -1180,17 +1191,28 @@ function App() {
     operation: OperationKey,
     repoId: string | undefined,
   ) {
+    let resolvedResult = result;
+    if (result.status === "progress") {
+      const startedAt =
+        result.startedAt ??
+        operationStartMapRef.current.get(result.id) ??
+        Date.now();
+      operationStartMapRef.current.set(result.id, startedAt);
+      resolvedResult = { ...result, startedAt };
+    } else {
+      operationStartMapRef.current.delete(result.id);
+    }
     setOperationResults((current) => [
-      result,
-      ...current.filter((item) => item.id !== result.id),
+      resolvedResult,
+      ...current.filter((item) => item.id !== resolvedResult.id),
     ]);
-    if (result.status === "progress") return;
+    if (resolvedResult.status === "progress") return;
     const status: Exclude<OperationStatus, "progress"> =
-      result.status === "confirmed" ||
-      result.status === "unchanged" ||
-      result.status === "warning" ||
-      result.status === "uncertain"
-        ? result.status
+      resolvedResult.status === "confirmed" ||
+      resolvedResult.status === "unchanged" ||
+      resolvedResult.status === "warning" ||
+      resolvedResult.status === "uncertain"
+        ? resolvedResult.status
         : "error";
     void invoke("record_activity", {
       id: repoId ?? null,
@@ -1201,6 +1223,100 @@ function App() {
       ),
     );
   }
+
+  useEffect(() => {
+    const receiveActivity = (event: Event) => {
+      const item = (event as CustomEvent<ActivityState>).detail;
+      if (!item) return;
+      setActiveActivities((current) => {
+        if (!item.active) {
+          return current.filter((entry) => entry.id !== item.id);
+        }
+        const existing = current.find((entry) => entry.id === item.id);
+        return [
+          ...current.filter((entry) => entry.id !== item.id),
+          {
+            id: item.id,
+            label: item.label,
+            detail: item.detail,
+            startedAt: existing?.startedAt ?? Date.now(),
+          },
+        ];
+      });
+    };
+    window.addEventListener(activityEvent, receiveActivity);
+    return () => window.removeEventListener(activityEvent, receiveActivity);
+  }, []);
+
+  useEffect(() => {
+    if (busy || loadingMore || writing) {
+      busyStartRef.current ??= Date.now();
+    } else {
+      busyStartRef.current = null;
+    }
+  }, [busy, loadingMore, writing]);
+
+  const latestProgressResult = operationResults.find(
+    (item) => item.status === "progress",
+  );
+  const latestActivity =
+    activeActivities.length > 0
+      ? activeActivities[activeActivities.length - 1]
+      : null;
+  const currentRunningOperation = latestProgressResult
+    ? {
+        title: latestProgressResult.title,
+        detail: latestProgressResult.message,
+        startedAt:
+          latestProgressResult.startedAt ??
+          operationStartMapRef.current.get(latestProgressResult.id) ??
+          Date.now(),
+      }
+    : latestActivity
+      ? {
+          title: latestActivity.label,
+          detail: latestActivity.detail,
+          startedAt: latestActivity.startedAt,
+        }
+      : writing || busy || loadingMore
+        ? {
+            title: writing
+              ? "Operación Git en curso…"
+              : loadingMore
+                ? "Cargando historial…"
+                : "Leyendo repositorio…",
+            detail: "Ejecutando comando en segundo plano…",
+            startedAt: busyStartRef.current ?? Date.now(),
+          }
+        : null;
+
+  const [showHeavyOpBanner, setShowHeavyOpBanner] = useState(false);
+  const [heavyOpElapsed, setHeavyOpElapsed] = useState(0);
+  useEffect(() => {
+    if (!currentRunningOperation) {
+      setShowHeavyOpBanner(false);
+      setHeavyOpElapsed(0);
+      return;
+    }
+    const startedAt = currentRunningOperation.startedAt;
+    const elapsedNow = Date.now() - startedAt;
+    const delay = Math.max(0, 400 - elapsedNow);
+    const showTimer = window.setTimeout(() => {
+      setShowHeavyOpBanner(true);
+      setHeavyOpElapsed(
+        Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      );
+    }, delay);
+    const tickTimer = window.setInterval(() => {
+      setHeavyOpElapsed(
+        Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      );
+    }, 1000);
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, [currentRunningOperation?.title, currentRunningOperation?.startedAt]);
 
   useEffect(() => {
     const receive = (event: Event) => {
@@ -1364,6 +1480,7 @@ function App() {
     setNotice("");
     setUninitializedFolderPath("");
     let selectedPath = knownPath ?? "";
+    const openActivityId = nextOperationId();
     try {
       const path =
         knownPath ??
@@ -1374,6 +1491,12 @@ function App() {
         }));
       if (!path) return false;
       selectedPath = path;
+      emitActivity({
+        id: openActivityId,
+        label: "Abriendo repositorio",
+        detail: path,
+        active: true,
+      });
       if (repo && preferencesRepo === repo.id) {
         try {
           await invoke("save_history_preferences", {
@@ -1536,6 +1659,7 @@ function App() {
       }
       return false;
     } finally {
+      emitActivity({ id: openActivityId, label: "", active: false });
       if (token === request.current) setBusy(false);
     }
   }
@@ -1586,10 +1710,17 @@ function App() {
     if (!repo) return false;
     const targetId = repo.id;
     const token = ++request.current;
+    const refreshActivityId = !silent ? nextOperationId() : "";
     if (!silent) {
       setBusy(true);
       setError("");
       setNotice("");
+      emitActivity({
+        id: refreshActivityId,
+        label: "Actualizando repositorio",
+        detail: "Releyendo historial, ramas y estado local…",
+        active: true,
+      });
     }
     try {
       let effectiveScope = nextScope;
@@ -1650,6 +1781,9 @@ function App() {
       if (!silent && token === request.current) setError(errorText(e));
       return false;
     } finally {
+      if (refreshActivityId) {
+        emitActivity({ id: refreshActivityId, label: "", active: false });
+      }
       if (!silent && token === request.current) setBusy(false);
     }
   }
@@ -1766,8 +1900,15 @@ function App() {
     if (!repo || repo.page.nextOffset === null) return;
     const targetId = repo.id;
     const token = request.current;
+    const moreActivityId = nextOperationId();
     setLoadingMore(true);
     setError("");
+    emitActivity({
+      id: moreActivityId,
+      label: "Cargando historial",
+      detail: "Obteniendo más commits…",
+      active: true,
+    });
     try {
       const page = await invoke<HistoryPage>("read_history", {
         id: targetId,
@@ -1795,6 +1936,7 @@ function App() {
     } catch (e) {
       if (token === request.current) setError(errorText(e));
     } finally {
+      emitActivity({ id: moreActivityId, label: "", active: false });
       setLoadingMore(false);
     }
   }
@@ -3107,6 +3249,38 @@ function App() {
           </nav>
         )}
         <div className="global-notices" aria-label="Avisos del repositorio">
+          {showHeavyOpBanner && currentRunningOperation && (
+            <div
+              className="banner notice heavy-op-banner"
+              role="status"
+              aria-live="polite"
+            >
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <div className="heavy-op-body">
+                <div className="heavy-op-header">
+                  <strong>{currentRunningOperation.title}</strong>
+                  {heavyOpElapsed >= 1 && (
+                    <span className="operation-elapsed">
+                      {formatElapsed(heavyOpElapsed)}
+                    </span>
+                  )}
+                </div>
+                {currentRunningOperation.detail && (
+                  <p className="heavy-op-detail">
+                    {currentRunningOperation.detail}
+                  </p>
+                )}
+                {heavyOpElapsed >= 5 && (
+                  <p className="heavy-op-slow">
+                    Comando pesado o de red en ejecución — espera a que termine…
+                  </p>
+                )}
+                <div className="heavy-op-progress-bar" aria-hidden="true">
+                  <span className="heavy-op-progress-fill" />
+                </div>
+              </div>
+            </div>
+          )}
           {envStatus && !envStatus.gitAvailable && !envDialogOpen && (
             <div className="banner warning env-missing-banner" role="status">
               <span>
@@ -3236,8 +3410,10 @@ function App() {
             key={`remotes-${repo.id}`}
             active={view === "remotes"}
             repoId={repo.id}
+            pendingChangesCount={wip?.trusted ? wip.total : 0}
             onLock={setWriting}
             onUpdated={refresh}
+            onPull={() => goSync("pull")}
           />
           <PushPanel
             key={`push-${repo.id}`}
@@ -3255,6 +3431,8 @@ function App() {
             onLock={setWriting}
             onUpdated={refresh}
             onBranches={() => setView("branches")}
+            onChanges={() => setView("changes")}
+            onStash={() => setStashOpen(true)}
           />
           <BranchesPanel
             key={`branches-${repo.id}`}
@@ -3954,6 +4132,7 @@ function App() {
         busy={busy}
         loadingMore={loadingMore}
         writing={writing}
+        activeOperation={currentRunningOperation}
         preferencesRepo={preferencesRepo}
         preferenceSave={preferenceSave}
         simpleMode={simpleMode}

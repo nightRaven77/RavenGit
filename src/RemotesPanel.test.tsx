@@ -230,3 +230,23 @@ it("permite incluir etiquetas nuevas en Fetch de forma opcional", async () => {
     includeTags: true,
   });
 });
+
+it("muestra nota tranquilizadora con cambios pendientes y enlace directo a Pull", async () => {
+  const onPull = vi.fn();
+  render(
+    <RemotesPanel
+      active
+      repoId="repo"
+      pendingChangesCount={4}
+      onLock={vi.fn()}
+      onUpdated={vi.fn(async () => true)}
+      onPull={onPull}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Fetch…" }));
+  await screen.findByText(/Tienes 4 cambios pendientes\. Fetch sólo actualiza/);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Ir a Pull para revisar e integrar" }),
+  );
+  expect(onPull).toHaveBeenCalledOnce();
+});

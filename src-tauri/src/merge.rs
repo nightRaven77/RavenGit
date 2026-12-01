@@ -40,14 +40,36 @@ fn classify(incoming: usize, local: usize) -> &'static str {
 }
 
 pub fn preview(repo: &Repository, token: &str, source: &str, trusted: bool) -> Result<Preview> {
-    preview_impl(repo, token, source, None, trusted)
+    preview_impl(repo, token, source, None, false, trusted)
 }
 
+#[allow(dead_code)]
 pub(crate) fn preview_target(
     repo: &Repository,
     token: &str,
     source: &str,
     hash: &str,
+    trusted: bool,
+) -> Result<Preview> {
+    preview_target_impl(repo, token, source, hash, false, trusted)
+}
+
+pub(crate) fn preview_target_allowing_dirty(
+    repo: &Repository,
+    token: &str,
+    source: &str,
+    hash: &str,
+    trusted: bool,
+) -> Result<Preview> {
+    preview_target_impl(repo, token, source, hash, true, trusted)
+}
+
+fn preview_target_impl(
+    repo: &Repository,
+    token: &str,
+    source: &str,
+    hash: &str,
+    allow_dirty: bool,
     trusted: bool,
 ) -> Result<Preview> {
     if !matches!(hash.len(), 40 | 64) || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -56,7 +78,7 @@ pub(crate) fn preview_target(
             "El commit de origen no es válido.",
         ));
     }
-    preview_impl(repo, token, source, Some(hash), trusted)
+    preview_impl(repo, token, source, Some(hash), allow_dirty, trusted)
 }
 
 fn preview_impl(
@@ -64,6 +86,7 @@ fn preview_impl(
     token: &str,
     source: &str,
     hash: Option<&str>,
+    allow_dirty: bool,
     trusted: bool,
 ) -> Result<Preview> {
     if !trusted {
@@ -79,7 +102,12 @@ fn preview_impl(
             "El repositorio cambió. Actualiza las ramas y vuelve a revisar.",
         ));
     }
-    if let Some(reason) = state.restriction {
+    let blocker = if allow_dirty {
+        state.hard_restriction
+    } else {
+        state.restriction
+    };
+    if let Some(reason) = blocker {
         return Err(GitError::new("MERGE_RESTRICTED", reason));
     }
     let destination = state.current.ok_or_else(|| {

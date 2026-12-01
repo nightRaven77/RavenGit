@@ -122,6 +122,7 @@ pub fn run() {
             commands::sync::read_pull_options,
             commands::sync::preview_pull,
             commands::sync::integrate_pull,
+            commands::sync::integrate_pull_with_stash,
             commands::workspace::authorize_repository,
             commands::workspace::revoke_repository_authorization,
             commands::workspace::read_file_diff,

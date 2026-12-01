@@ -214,6 +214,21 @@ export interface PullOptions {
   remoteBranch: string | null;
   url: string | null;
   restriction: string | null;
+  integrationRestriction?: string | null;
+  pendingChanges?: number;
+  trackedChanges?: number;
+  untrackedChanges?: number;
+  canStashAndPull?: boolean;
+}
+
+export interface PullStashOutcome {
+  message: string;
+  warning: string | null;
+  stashHash: string | null;
+  stashRestored: boolean;
+  stashPreserved: boolean;
+  mergePending: boolean;
+  conflicts: string[];
 }
 
 export interface PullPreview {

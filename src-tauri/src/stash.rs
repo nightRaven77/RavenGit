@@ -429,6 +429,46 @@ pub fn finish(repo: &Repository, token: &str, trusted: bool) -> Result<String> {
     })?;
     Ok("Revisión finalizada. Se conservan los archivos, el index y los stashes; no se repite ninguna operación.".into())
 }
+#[derive(Debug, Clone)]
+pub(crate) struct ApplyOutcome {
+    pub restored: bool,
+    pub preserved: bool,
+    pub conflicts: Vec<String>,
+}
+
+pub(crate) fn latest_hash(repo: &Repository) -> Result<Option<String>> {
+    Ok(list(repo)?.first().map(|entry| entry.hash.clone()))
+}
+
+pub(crate) fn apply_saved(repo: &Repository, oid: &str) -> Result<ApplyOutcome> {
+    if !hash(oid) {
+        return Err(error("Hash de stash no válido."));
+    }
+    backup(repo, oid)?;
+    let output = command(repo, &["stash", "apply", oid])?;
+    let conflicts = changes::read(repo, true)?
+        .entries
+        .into_iter()
+        .filter(|entry| entry.conflict)
+        .map(|entry| entry.path)
+        .collect::<Vec<_>>();
+    if output.success && conflicts.is_empty() {
+        if list(repo)?.first().is_some_and(|entry| entry.hash == oid) {
+            let _ = command(repo, &["stash", "drop", "stash@{0}"]);
+        }
+        return Ok(ApplyOutcome {
+            restored: true,
+            preserved: false,
+            conflicts: vec![],
+        });
+    }
+    Ok(ApplyOutcome {
+        restored: false,
+        preserved: true,
+        conflicts,
+    })
+}
+
 pub fn execute(repo: &Repository, plan: Plan, trusted: bool) -> Result<String> {
     if preview(repo, plan.action.clone(), trusted)?.token != plan.token {
         return Err(error(

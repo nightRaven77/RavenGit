@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ReloadIcon } from "@radix-ui/react-icons";
 import SshAccounts from "./SshAccountsPanel";
 import { withSshHost } from "./sshAccounts";
 import type { RemoteInfo, RemotesState, RemoteOperationResult } from "./types";
@@ -8,8 +9,10 @@ import { emitOperation, nextOperationId } from "./operations";
 type Props = {
   active: boolean;
   repoId: string;
+  pendingChangesCount?: number;
   onLock: (value: boolean) => void;
   onUpdated: () => Promise<boolean>;
+  onPull?: () => void;
 };
 type Draft = {
   kind: "add" | "update";
@@ -23,8 +26,10 @@ const message = (e: unknown) =>
 export default function RemotesPanel({
   active,
   repoId,
+  pendingChangesCount = 0,
   onLock,
   onUpdated,
+  onPull,
 }: Props) {
   const [state, setState] = useState<RemotesState | null>(null);
   const [selected, setSelected] = useState("");
@@ -529,6 +534,16 @@ export default function RemotesPanel({
                     Descargar objetos y actualizar referencias remotas de ramas.
                     No fusiona, no publica ni elimina referencias obsoletas.
                   </p>
+                  {pendingChangesCount > 0 && (
+                    <p className="remote-pending-note" role="status">
+                      Tienes {pendingChangesCount}{" "}
+                      {pendingChangesCount === 1
+                        ? "cambio pendiente"
+                        : "cambios pendientes"}
+                      . Fetch sólo actualiza referencias remotas y no modifica
+                      tus archivos ni tu rama activa.
+                    </p>
+                  )}
                   <label>
                     <input
                       type="checkbox"
@@ -597,7 +612,24 @@ export default function RemotesPanel({
               </div>
             </section>
           )}
-          {busy && <p role="status">Ejecutando operación Git…</p>}
+          {remote && onPull && (
+            <div className="pull-quick-actions">
+              <button
+                type="button"
+                className="button"
+                disabled={busy || loading}
+                onClick={onPull}
+              >
+                Ir a Pull para revisar e integrar
+              </button>
+            </div>
+          )}
+          {busy && (
+            <p className="inline-busy-status" role="status">
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <span>Ejecutando operación Git en el remoto…</span>
+            </p>
+          )}
         </div>
       </aside>
     </>

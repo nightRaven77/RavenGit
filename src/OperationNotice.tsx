@@ -11,6 +11,7 @@ import {
   ExclamationTriangleIcon,
   ReloadIcon,
 } from "@radix-ui/react-icons";
+import { formatElapsed } from "./operations";
 export type OperationResult = {
   id: string;
   status:
@@ -21,6 +22,7 @@ export type OperationResult = {
   destination: string;
   message: string;
   warning?: string;
+  startedAt?: number;
 };
 export type OperationNoticeAction = {
   label: string;
@@ -161,6 +163,20 @@ export default function OperationNotice({
     onClose,
   );
 
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  useEffect(() => {
+    if (result.status !== "progress") {
+      setElapsedSeconds(0);
+      return;
+    }
+    const start = result.startedAt ?? Date.now();
+    const updateElapsed = () =>
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - start) / 1000)));
+    updateElapsed();
+    const timer = window.setInterval(updateElapsed, 1000);
+    return () => window.clearInterval(timer);
+  }, [result.id, result.status, result.startedAt]);
+
   const Icon =
     result.status === "progress"
       ? ReloadIcon
@@ -169,7 +185,7 @@ export default function OperationNotice({
         : CheckCircledIcon;
   return (
     <div
-      className={`banner operation-notice ${result.status === "error" ? "error" : important ? "warning" : "notice"}${effectiveAutoHideMs ? " auto-hiding" : ""}${paused ? " paused" : ""}`}
+      className={`banner operation-notice ${result.status === "error" ? "error" : important ? "warning" : "notice"}${result.status === "progress" ? " is-progress" : ""}${effectiveAutoHideMs ? " auto-hiding" : ""}${paused ? " paused" : ""}`}
       role={important ? "alert" : "status"}
       aria-atomic="true"
       style={
@@ -181,14 +197,30 @@ export default function OperationNotice({
       }
       {...hoverAndFocusHandlers}
     >
-      <Icon aria-hidden="true" />
+      <Icon
+        className={result.status === "progress" ? "spin-icon" : undefined}
+        aria-hidden="true"
+      />
       <div className="operation-notice-body">
-        <strong>{result.title}</strong>
+        <div className="operation-notice-title-row">
+          <strong>{result.title}</strong>
+          {result.status === "progress" && elapsedSeconds >= 2 && (
+            <span className="operation-elapsed">
+              {formatElapsed(elapsedSeconds)}
+            </span>
+          )}
+        </div>
         <p title={result.path}>
           {result.repository} · {result.destination}
         </p>
         {result.path && <p>{result.path}</p>}
         <p>{result.message}</p>
+        {result.status === "progress" && elapsedSeconds >= 5 && (
+          <p className="operation-slow-hint">
+            Operación grande o de red en curso. Sigue ejecutándose en segundo
+            plano…
+          </p>
+        )}
         {result.warning && <p>{result.warning}</p>}
         {action && result.status !== "progress" && (
           <div className="operation-notice-actions">
@@ -211,6 +243,9 @@ export default function OperationNotice({
         >
           ×
         </button>
+      )}
+      {result.status === "progress" && (
+        <span className="operation-notice-indeterminate" aria-hidden="true" />
       )}
       {effectiveAutoHideMs && (
         <span className="operation-notice-progress" aria-hidden="true" />

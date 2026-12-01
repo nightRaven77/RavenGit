@@ -354,6 +354,52 @@ pub(crate) async fn integrate_pull(
 }
 
 #[tauri::command]
+pub(crate) async fn integrate_pull_with_stash(
+    id: String,
+    preview_token: String,
+    include_untracked: bool,
+    state: State<'_, AppState>,
+) -> git::Result<pull::StashIntegrateOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let plan = s
+            .pull_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo leer la revisión de Pull."))?
+            .take()
+            .ok_or_else(|| {
+                GitError::new(
+                    "PULL_REVIEW",
+                    "No hay revisión activa. Confirma Fetch y vuelve a revisar Pull.",
+                )
+            })?;
+        if plan.view.token != preview_token {
+            return Err(GitError::new(
+                "PULL_REVIEW",
+                "La revisión ya no está activa. Vuelve a revisar Pull.",
+            ));
+        }
+        *s.push_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo invalidar la revisión de push."))? =
+            None;
+        pull::integrate_with_stash(&s.repo, plan, include_untracked, allowed)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "WORKER",
+            "La integración con Stash se interrumpió. Revisa Cambios y Stash antes de repetir.",
+        )
+    })?
+}
+
+#[tauri::command]
 pub(crate) async fn read_forge_info(
     id: String,
     state: State<'_, AppState>,

@@ -37,11 +37,16 @@ const preview: PullPreview = {
     shallow: false,
   },
 };
-function mount(active = true, updated = true) {
+function mount(
+  active = true,
+  updated = true,
+  extra?: { onChanges?: () => void; onStash?: () => void },
+) {
   const handlers = {
     onLock: vi.fn(),
     onUpdated: vi.fn(async () => updated),
     onBranches: vi.fn(),
+    ...extra,
   };
   render(<PullPanel active={active} repoId="fixture" {...handlers} />);
   return handlers;
@@ -243,4 +248,128 @@ it("permite marcar la descarga aditiva de etiquetas nuevas en Pull", async () =>
       includeTags: true,
     }),
   );
+});
+
+it("con cambios pendientes permite Fetch, muestra atajos y activa Stash guiado con untracked por defecto", async () => {
+  const dirtyOptions: PullOptions = {
+    ...options,
+    restriction: null,
+    integrationRestriction:
+      "Guarda tus cambios en un commit antes de gestionar ramas.",
+    pendingChanges: 3,
+    trackedChanges: 2,
+    untrackedChanges: 1,
+    canStashAndPull: true,
+  };
+  api.mockImplementation(async (command) => {
+    if (command === "read_pull_options") return structuredClone(dirtyOptions);
+    if (command === "preview_pull") return structuredClone(preview);
+    if (command === "integrate_pull_with_stash")
+      return {
+        message: "Fast-forward completado. Tus cambios locales se restauraron.",
+        warning: null,
+        stashHash: "c".repeat(40),
+        stashRestored: true,
+        stashPreserved: false,
+        mergePending: false,
+        conflicts: [],
+      };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const onChanges = vi.fn();
+  const onStash = vi.fn();
+  mount(true, true, { onChanges, onStash });
+
+  await screen.findByText(/Tienes 3 cambios pendientes/);
+  const fetchBtn = screen.getByRole("button", {
+    name: "Confirmar Fetch y revisar Pull",
+  }) as HTMLButtonElement;
+  expect(fetchBtn.disabled).toBe(false);
+
+  await userEvent.click(
+    screen.getAllByRole("button", { name: "Ir a Cambios" })[0],
+  );
+  expect(onChanges).toHaveBeenCalledOnce();
+  await userEvent.click(
+    screen.getAllByRole("button", { name: "Abrir Stash…" })[0],
+  );
+  expect(onStash).toHaveBeenCalledOnce();
+
+  await userEvent.click(fetchBtn);
+  await screen.findByText(/Integrar con Stash guiado/);
+
+  const directIntegrateBtn = screen.getByRole("button", {
+    name: "Confirmar integración con merge",
+  }) as HTMLButtonElement;
+  expect(directIntegrateBtn.disabled).toBe(true);
+
+  const untrackedCheckbox = screen.getByRole("checkbox", {
+    name: "Incluir archivos sin seguimiento",
+  }) as HTMLInputElement;
+  expect(untrackedCheckbox.checked).toBe(true);
+
+  const guidedBtn = screen.getByRole("button", {
+    name: "Guardar en Stash, integrar Pull y restaurar",
+  }) as HTMLButtonElement;
+  expect(guidedBtn.disabled).toBe(false);
+
+  await userEvent.click(untrackedCheckbox);
+  expect(untrackedCheckbox.checked).toBe(false);
+  expect(guidedBtn.disabled).toBe(true);
+  await screen.findByText(/Hay 1 archivo sin seguimiento/);
+
+  await userEvent.click(untrackedCheckbox);
+  expect(guidedBtn.disabled).toBe(false);
+  await userEvent.click(guidedBtn);
+
+  await screen.findByText(
+    "Fast-forward completado. Tus cambios locales se restauraron.",
+  );
+  expect(api).toHaveBeenCalledWith("integrate_pull_with_stash", {
+    id: "fixture",
+    previewToken: preview.token,
+    includeUntracked: true,
+  });
+});
+
+it("muestra advertencia clara y accesos rápidos si el Stash queda preservado tras Pull", async () => {
+  const dirtyOptions: PullOptions = {
+    ...options,
+    integrationRestriction: "Hay cambios pendientes",
+    pendingChanges: 1,
+    trackedChanges: 1,
+    untrackedChanges: 0,
+    canStashAndPull: true,
+  };
+  api.mockImplementation(async (command) => {
+    if (command === "read_pull_options") return structuredClone(dirtyOptions);
+    if (command === "preview_pull") return structuredClone(preview);
+    if (command === "integrate_pull_with_stash")
+      return {
+        message: "Fast-forward completado.",
+        warning:
+          "Pull se integró, pero al restaurar tus cambios surgieron conflictos. Tu copia sigue intacta en Stash.",
+        stashHash: "d".repeat(40),
+        stashRestored: false,
+        stashPreserved: true,
+        mergePending: false,
+        conflicts: ["archivo.txt"],
+      };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  mount(true, true, { onChanges: vi.fn(), onStash: vi.fn() });
+
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Confirmar Fetch y revisar Pull",
+    }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Guardar en Stash, integrar Pull y restaurar",
+    }),
+  );
+
+  await screen.findByText(/Tu copia sigue intacta en Stash/);
+  expect(screen.getByRole("button", { name: "Ir a Ramas" })).toBeTruthy();
 });

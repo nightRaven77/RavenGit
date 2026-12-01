@@ -145,7 +145,8 @@ export default function CommandBar({
     {
       label: "Fetch",
       icon: AnimFetchIcon,
-      description: "Abrir Remotos para elegir el destino y confirmar Fetch",
+      description:
+        "Abrir Remotos para confirmar Fetch (seguro aunque tengas cambios pendientes)",
       run: onFetch,
       needsRepo: true,
       group: 1,
@@ -155,7 +156,7 @@ export default function CommandBar({
       label: "Pull",
       icon: AnimPullIcon,
       description:
-        "Abrir Pull para revisar el upstream, confirmar Fetch e integrar con merge",
+        "Abrir Pull para hacer Fetch, revisar commits e integrar (con opción guiada de Stash si hay cambios pendientes)",
       run: onPull,
       needsRepo: true,
       group: 1,

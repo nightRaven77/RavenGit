@@ -122,3 +122,30 @@ it("nunca auto-oculta errores, advertencias ni progreso", () => {
   });
   expect(onClose).not.toHaveBeenCalled();
 });
+
+it("muestra tiempo transcurrido y mensaje orientativo en operaciones largas en progreso", () => {
+  vi.useFakeTimers();
+  render(
+    <OperationNotice
+      result={{
+        ...result,
+        id: "slow-fetch",
+        status: "progress",
+        title: "Fetch en curso",
+      }}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText(/Operación grande o de red en curso/)).toBeNull();
+
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(screen.getByText("3s")).toBeTruthy();
+
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(screen.getByText("6s")).toBeTruthy();
+  expect(screen.getByText(/Operación grande o de red en curso/)).toBeTruthy();
+});

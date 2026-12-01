@@ -1845,12 +1845,49 @@
   transform-origin: left center;
   animation: notice-countdown var(--notice-duration, 5000ms) linear forwards;
 }
+.banner.operation-notice.is-progress {
+  position: relative;
+  overflow: hidden;
+  padding-bottom: 13px;
+}
+.operation-notice-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.operation-elapsed {
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  flex-shrink: 0;
+}
+.operation-slow-hint {
+  color: var(--accent-text);
+  font-size: 11px;
+}
+.operation-notice-indeterminate {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 34%;
+  height: 2px;
+  background: var(--accent);
+  opacity: 0.9;
+  animation: ravengit-indeterminate 1.4s ease-in-out infinite;
+}
 .banner.paused .operation-notice-progress {
   animation-play-state: paused;
 }
 @media (prefers-reduced-motion: reduce) {
-  .operation-notice-progress {
+  .operation-notice-progress,
+  .operation-notice-indeterminate {
     animation: none;
+    width: 100%;
     opacity: 0.25;
   }
 }

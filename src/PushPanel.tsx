@@ -4,7 +4,9 @@ import {
   ArrowRightIcon,
   UploadIcon,
   ExclamationTriangleIcon,
+  ReloadIcon,
 } from "@radix-ui/react-icons";
+import { emitActivity, nextOperationId } from "./operations";
 import type {
   PushOptions,
   PushPreview,
@@ -115,6 +117,15 @@ export default function PushPanel({
     setWarning("");
     const captured = review;
     const operationId = crypto.randomUUID();
+    const activityId = kind === "review" ? nextOperationId() : "";
+    if (kind === "review") {
+      emitActivity({
+        id: activityId,
+        label: "Revisando Push en el remoto",
+        detail: `${remoteName}/${target}`,
+        active: true,
+      });
+    }
     setReview(null);
     try {
       if (kind === "trust") {
@@ -232,6 +243,9 @@ export default function PushPanel({
       if (kind !== "publish" || !onResult) setError(errorText(e));
       await reload();
     } finally {
+      if (activityId) {
+        emitActivity({ id: activityId, label: "", active: false });
+      }
       flight.current = false;
       setBusy(false);
       onLock(false);
@@ -280,6 +294,12 @@ export default function PushPanel({
             </p>
           )}
           {loading && <p role="status">Leyendo ramas y configuración local…</p>}
+          {busy && (
+            <p className="inline-busy-status" role="status">
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <span>Consultando o enviando cambios al remoto…</span>
+            </p>
+          )}
           {state && !state.trusted && (
             <section className="trust-panel">
               <h2>Autorizar este repositorio</h2>

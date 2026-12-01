@@ -1292,9 +1292,29 @@ p {
   background: var(--success);
   border-radius: 50%;
 }
+.status-dot.busy {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: breathe 0.9s ease-in-out infinite alternate;
+}
 .statusbar svg {
   width: 11px;
   height: 11px;
+}
+@keyframes ravengit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin-icon {
+  animation: ravengit-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon,
+  .status-dot.busy {
+    animation: none;
+  }
 }
 .skeleton-list {
   padding: 24px;

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { emitActivity, nextOperationId } from "./operations";
 import type {
   AddWorktreeRequest,
   WorktreeItem,
@@ -150,19 +151,30 @@ export default function WorktreeDialog({
     [state],
   );
 
-  async function runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+  async function runMutation<T>(
+    fn: () => Promise<T>,
+    label = "Gestionando worktree",
+  ): Promise<T | null> {
     if (flightRef.current) return null;
     flightRef.current = true;
+    const activityId = nextOperationId();
     setBusy(true);
     onLock(true);
     setError("");
     setNotice("");
+    emitActivity({
+      id: activityId,
+      label,
+      detail: "Git está creando o actualizando el directorio de trabajo…",
+      active: true,
+    });
     try {
       return await fn();
     } catch (reason) {
       setError(messageOf(reason));
       return null;
     } finally {
+      emitActivity({ id: activityId, label: "", active: false });
       flightRef.current = false;
       setBusy(false);
       onLock(false);
@@ -207,11 +219,13 @@ export default function WorktreeDialog({
       };
     }
 
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("add_worktree", {
-        id: repoId,
-        request: payload,
-      }),
+    const outcome = await runMutation(
+      () =>
+        invoke<WorktreeOutcome>("add_worktree", {
+          id: repoId,
+          request: payload,
+        }),
+      "Creando worktree",
     );
     if (!outcome) return;
     setState(outcome.state);
@@ -258,12 +272,14 @@ export default function WorktreeDialog({
 
   async function handleRemove() {
     if (!removeTarget) return;
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("remove_worktree", {
-        id: repoId,
-        path: removeTarget.path,
-        force: forceRemove,
-      }),
+    const outcome = await runMutation(
+      () =>
+        invoke<WorktreeOutcome>("remove_worktree", {
+          id: repoId,
+          path: removeTarget.path,
+          force: forceRemove,
+        }),
+      "Quitando worktree",
     );
     if (!outcome) return;
     setState(outcome.state);
@@ -274,8 +290,9 @@ export default function WorktreeDialog({
   }
 
   async function handlePrune() {
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("prune_worktrees", { id: repoId }),
+    const outcome = await runMutation(
+      () => invoke<WorktreeOutcome>("prune_worktrees", { id: repoId }),
+      "Limpiando worktrees obsoletos",
     );
     if (!outcome) return;
     setState(outcome.state);

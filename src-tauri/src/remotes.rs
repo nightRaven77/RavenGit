@@ -681,7 +681,7 @@ mod tests {
         }
         fn bare(&self) -> PathBuf {
             let path = self.root.join("peer.git");
-            self.git(&["init", "--bare", path.to_str().unwrap()]);
+            self.git(&["init", "--bare", "-b", "main", path.to_str().unwrap()]);
             self.git(&["commit", "--allow-empty", "-m", "base"]);
             self.git(&["push", path.to_str().unwrap(), "HEAD:refs/heads/main"]);
             path
@@ -1044,19 +1044,22 @@ mod tests {
         let peer = f.root.join("peer");
         assert!(command_configured(&f.repo, &[], false, |_| {}).is_ok());
         let init = std::process::Command::new("git")
-            .args(["clone", bare.to_str().unwrap(), peer.to_str().unwrap()])
+            .args([
+                "clone",
+                "-b",
+                "main",
+                bare.to_str().unwrap(),
+                peer.to_str().unwrap(),
+            ])
             .status()
             .unwrap();
         assert!(init.success());
-        let peer_repo = Repository {
-            id: "peer".into(),
-            path: peer.clone(),
-        };
         let peer_head = crate::git::text(&peer, &["rev-parse", "HEAD"]).unwrap();
         crate::git::text(&peer, &["tag", "v1.0", peer_head.trim()]).unwrap();
         fs::write(peer.join("next.txt"), "next\n").unwrap();
         crate::git::text(&peer, &["config", "user.name", "Peer"]).unwrap();
         crate::git::text(&peer, &["config", "user.email", "peer@example.invalid"]).unwrap();
+        crate::git::text(&peer, &["config", "commit.gpgsign", "false"]).unwrap();
         crate::git::text(&peer, &["add", "next.txt"]).unwrap();
         crate::git::text(&peer, &["commit", "-m", "next"]).unwrap();
         crate::git::text(&peer, &["tag", "v2.0"]).unwrap();
@@ -1085,6 +1088,5 @@ mod tests {
             f.git(&["rev-parse", "refs/tags/v1.0"]).trim(),
             local_head.trim()
         );
-        let _ = peer_repo;
     }
 }

@@ -13,9 +13,14 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   CommitIcon,
+  DownloadIcon,
   ExclamationTriangleIcon,
   MagnifyingGlassIcon,
   OpenInNewWindowIcon,
+  PlusCircledIcon,
+  StarFilledIcon,
+  StarIcon,
+  UploadIcon,
 } from "@radix-ui/react-icons";
 import { layoutGraph, graphPixelWidth } from "./graph";
 import CommitInspector from "./CommitInspector";
@@ -85,7 +90,23 @@ import {
   type ThemeId,
 } from "./themes";
 import OpenExternalMenu from "./OpenExternalMenu";
-import type { RepositoryLibrary, HistoryPreferences } from "./library";
+import type {
+  RepositoryLibrary,
+  HistoryPreferences,
+  LibraryEntry,
+} from "./library";
+function formatRelativeOpened(lastOpened: number): string {
+  if (!lastOpened || lastOpened <= 0) return "";
+  const diffMs = Date.now() - lastOpened;
+  if (diffMs >= 0 && diffMs < 60_000) return "Ahora";
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes >= 1 && minutes < 60) return `hace ${minutes} min`;
+  const hours = Math.floor(diffMs / 3_600_000);
+  if (hours >= 1 && hours < 24) return `hace ${hours} h`;
+  const days = Math.floor(diffMs / 86_400_000);
+  if (days >= 1 && days < 30) return `hace ${days} d`;
+  return new Date(lastOpened).toLocaleDateString();
+}
 import ChangesPanel from "./ChangesPanel";
 import OperationNotice, {
   AutoHideBanner,
@@ -267,6 +288,8 @@ function App() {
   const [pullRequestsByRepo, setPullRequestsByRepo] = useState<
     Record<string, PullRequestItem[]>
   >({});
+  const [welcomeRepos, setWelcomeRepos] = useState<LibraryEntry[]>([]);
+  const [welcomeRefreshTick, setWelcomeRefreshTick] = useState(0);
   const [branchPreselect, setBranchPreselect] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -1709,6 +1732,25 @@ function App() {
     }
   }, [view, activeTabId]);
   useEffect(() => {
+    if (repo || !isTauri()) return;
+    let cancelled = false;
+    void invoke<RepositoryLibrary>("read_repository_library")
+      .then((library) => {
+        if (cancelled) return;
+        const sorted = [...(library.repositories ?? [])].sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.lastOpened ?? 0) - (a.lastOpened ?? 0);
+        });
+        setWelcomeRepos(sorted.slice(0, 6));
+      })
+      .catch(() => {
+        if (!cancelled) setWelcomeRepos([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo?.id, welcomeRefreshTick]);
+  useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => {
       if (!activeTabIdRef.current || writing || busy || loadingMore) return;
@@ -2614,6 +2656,7 @@ function App() {
     <main
       ref={mainShellRef}
       className="app-shell workspace-shell"
+      data-empty={!repo}
       data-history={view === "history"}
       data-inspector={inspectorOpen}
       style={{ "--inspector-size": `${inspectorSize}%` } as React.CSSProperties}
@@ -2676,7 +2719,10 @@ function App() {
                 await choose(newPath);
               }
             }}
-            onClose={() => setLibraryOpen(false)}
+            onClose={() => {
+              setLibraryOpen(false);
+              setWelcomeRefreshTick((v) => v + 1);
+            }}
             onForgot={(path) => {
               if (path === repo?.path) setPreferencesRepo(null);
             }}
@@ -3015,6 +3061,9 @@ function App() {
           }}
           onLibrary={() => setLibraryOpen(true)}
           onAppearance={() => setAppearanceOpen(true)}
+          onEnvironment={() => setEnvDialogOpen(true)}
+          onActivity={() => setActivityOpen(true)}
+          onShortcuts={() => setShortcutsOpen(true)}
           onCommandPalette={() => setPaletteOpen(true)}
           onQuickGuide={() => setQuickGuideOpen(true)}
           simpleMode={simpleMode}
@@ -3106,53 +3155,55 @@ function App() {
           )}
         </div>
       </div>
-      <Sidebar
-        repo={repo}
-        tabs={tabs}
-        view={view}
-        lastSyncView={lastSyncView}
-        syncing={syncing}
-        commitsCount={commits.length}
-        wip={wip}
-        branches={branches}
-        remotes={remotes}
-        tags={tags}
-        worktrees={worktrees}
-        busy={busy}
-        loadingMore={loadingMore}
-        writing={writing}
-        undoBusy={undoBusy}
-        undoState={undoState}
-        simpleMode={simpleMode}
-        onToggleSimpleMode={toggleSimpleMode}
-        onOpenLibrary={() => setLibraryOpen(true)}
-        onCreateRepo={(mode) => {
-          setCreationExistingPath("");
-          setCreationInitialKind("new");
-          setCreation(mode);
-        }}
-        onSelectView={setView}
-        onGoSync={goSync}
-        onOpenRestore={() => setRestoreOpen(true)}
-        onOpenTagTarget={(hash) => setTagTarget(hash)}
-        onOpenTagPublication={() => setTagPublication(null)}
-        onOpenReplay={() => setReplay(null)}
-        onOpenWorktrees={() => setWorktreeOpen(true)}
-        onOpenActivity={() => setActivityOpen(true)}
-        onOpenAppearance={() => setAppearanceOpen(true)}
-        onOpenSnapshots={() => setSnapshotsOpen(true)}
-        onOpenLfsSubmodules={() => setLfsSubmodulesOpen(true)}
-        onOpenPullRequests={() => setPrDialogOpen(true)}
-        prCount={activePullRequests.length}
-        onOpenUndo={(direction) => void openUndoPreview(direction)}
-        onOpenEnvironment={() => setEnvDialogOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onOpenQuickGuide={() => setQuickGuideOpen(true)}
-        onJumpToHash={jump}
-        onOpenRefContextMenu={openRefContextMenu}
-        onOpenRepositoryPath={(path) => void openRepositoryPath(path)}
-        onOpenWorktreeContextMenu={openWorktreeContextMenu}
-      />
+      {repo && (
+        <Sidebar
+          repo={repo}
+          tabs={tabs}
+          view={view}
+          lastSyncView={lastSyncView}
+          syncing={syncing}
+          commitsCount={commits.length}
+          wip={wip}
+          branches={branches}
+          remotes={remotes}
+          tags={tags}
+          worktrees={worktrees}
+          busy={busy}
+          loadingMore={loadingMore}
+          writing={writing}
+          undoBusy={undoBusy}
+          undoState={undoState}
+          simpleMode={simpleMode}
+          onToggleSimpleMode={toggleSimpleMode}
+          onOpenLibrary={() => setLibraryOpen(true)}
+          onCreateRepo={(mode) => {
+            setCreationExistingPath("");
+            setCreationInitialKind("new");
+            setCreation(mode);
+          }}
+          onSelectView={setView}
+          onGoSync={goSync}
+          onOpenRestore={() => setRestoreOpen(true)}
+          onOpenTagTarget={(hash) => setTagTarget(hash)}
+          onOpenTagPublication={() => setTagPublication(null)}
+          onOpenReplay={() => setReplay(null)}
+          onOpenWorktrees={() => setWorktreeOpen(true)}
+          onOpenActivity={() => setActivityOpen(true)}
+          onOpenAppearance={() => setAppearanceOpen(true)}
+          onOpenSnapshots={() => setSnapshotsOpen(true)}
+          onOpenLfsSubmodules={() => setLfsSubmodulesOpen(true)}
+          onOpenPullRequests={() => setPrDialogOpen(true)}
+          prCount={activePullRequests.length}
+          onOpenUndo={(direction) => void openUndoPreview(direction)}
+          onOpenEnvironment={() => setEnvDialogOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenQuickGuide={() => setQuickGuideOpen(true)}
+          onJumpToHash={jump}
+          onOpenRefContextMenu={openRefContextMenu}
+          onOpenRepositoryPath={(path) => void openRepositoryPath(path)}
+          onOpenWorktreeContextMenu={openWorktreeContextMenu}
+        />
+      )}
       {repo && (
         <ChangesPanel
           key={repo.id}
@@ -3223,9 +3274,9 @@ function App() {
         aria-label="Historial del repositorio"
         style={{ "--refs-col-width": `${refsWidth}px` } as React.CSSProperties}
       >
-        <div className="history-toolbar">
-          <h1 className="sr-only">Historial</h1>
-          {repo && (
+        <h1 className="sr-only">Historial</h1>
+        {repo && (
+          <div className="history-toolbar">
             <div className="history-navigation">
               <label className="sr-only" htmlFor="history-scope">
                 Mostrar
@@ -3274,147 +3325,146 @@ function App() {
                 </span>
               )}
             </div>
-          )}
-          <div className="searchbar history-search-inline">
-            <MagnifyingGlassIcon />
-            <label className="sr-only" htmlFor="history-search">
-              Buscar en commits cargados
-            </label>
-            <input
-              ref={searchInput}
-              id="history-search"
-              maxLength={500}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                scroll.current?.scrollTo({ top: 0 });
-              }}
-              placeholder="Buscar mensaje, autor o hash…"
-              disabled={!repo}
-            />
-            {query && (
-              <button
-                aria-label="Limpiar búsqueda"
-                onClick={() => setQuery("")}
-              >
-                ×
-              </button>
-            )}
-            <span role="status" aria-live="polite" aria-atomic="true">
-              {filtering
-                ? "Filtrando…"
-                : query
-                  ? `${visible.length} coincidencias`
-                  : `${commits.length} cargados`}
-            </span>
-          </div>
-          {!simpleMode && (
-            <>
-              <button
-                type="button"
-                className="button history-deep-search-btn"
-                disabled={!repo || writing}
-                onClick={() => setSearchDialogMode("history")}
-                title="Buscar en todo el historial y en código fuente (⌘⇧F)"
-              >
-                Búsqueda avanzada…
-              </button>
-              {repo && (
+            <div className="searchbar history-search-inline">
+              <MagnifyingGlassIcon />
+              <label className="sr-only" htmlFor="history-search">
+                Buscar en commits cargados
+              </label>
+              <input
+                ref={searchInput}
+                id="history-search"
+                maxLength={500}
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  scroll.current?.scrollTo({ top: 0 });
+                }}
+                placeholder="Buscar mensaje, autor o hash…"
+                disabled={!repo}
+              />
+              {query && (
                 <button
-                  type="button"
-                  className="button history-pr-btn"
-                  disabled={writing}
-                  onClick={() => setPrDialogOpen(true)}
-                  title="Consultar Pull Requests / Merge Requests bajo demanda"
+                  aria-label="Limpiar búsqueda"
+                  onClick={() => setQuery("")}
                 >
-                  {activePullRequests.length > 0
-                    ? `PR / MR (${activePullRequests.length})`
-                    : "PR / MR"}
+                  ×
                 </button>
               )}
-            </>
-          )}
-          <div className="history-controls">
-            {!simpleMode && (
-              <details className="history-options">
-                <summary>Vista</summary>
-                <div className="history-options-body">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showAuthor}
-                      onChange={(e) => setShowAuthor(e.target.checked)}
-                    />
-                    Autor
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showDate}
-                      onChange={(e) => setShowDate(e.target.checked)}
-                    />
-                    Fecha
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showHash}
-                      onChange={(e) => setShowHash(e.target.checked)}
-                    />
-                    Hash del commit
-                  </label>
-                  <label>
-                    Ancho de autor · {authorWidth} px
-                    <input
-                      aria-label="Ancho de autor"
-                      type="range"
-                      min="120"
-                      max="240"
-                      step="10"
-                      disabled={!showAuthor}
-                      value={authorWidth}
-                      onChange={(e) => setAuthorWidth(Number(e.target.value))}
-                    />
-                  </label>
-                  {isTributary && (
+              <span role="status" aria-live="polite" aria-atomic="true">
+                {filtering
+                  ? "Filtrando…"
+                  : query
+                    ? `${visible.length} coincidencias`
+                    : `${commits.length} cargados`}
+              </span>
+              {!simpleMode && (
+                <button
+                  type="button"
+                  className="history-search-advanced-btn"
+                  aria-label="Búsqueda avanzada"
+                  disabled={writing}
+                  onClick={() => setSearchDialogMode("history")}
+                  title="Buscar en todo el historial y en código fuente (⌘⇧F)"
+                >
+                  ⌘⇧F
+                </button>
+              )}
+            </div>
+            {!simpleMode && activePullRequests.length > 0 && (
+              <button
+                type="button"
+                className="button history-pr-btn"
+                disabled={writing}
+                onClick={() => setPrDialogOpen(true)}
+                title="Consultar Pull Requests / Merge Requests bajo demanda"
+              >
+                {`PR / MR (${activePullRequests.length})`}
+              </button>
+            )}
+            <div className="history-controls">
+              {!simpleMode && (
+                <details className="history-options">
+                  <summary>Vista</summary>
+                  <div className="history-options-body">
                     <label>
-                      Ancho de Rama / Tag · {refsWidth} px
                       <input
-                        aria-label="Ancho de Rama / Tag"
+                        type="checkbox"
+                        checked={showAuthor}
+                        onChange={(e) => setShowAuthor(e.target.checked)}
+                      />
+                      Autor
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={showDate}
+                        onChange={(e) => setShowDate(e.target.checked)}
+                      />
+                      Fecha
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={showHash}
+                        onChange={(e) => setShowHash(e.target.checked)}
+                      />
+                      Hash del commit
+                    </label>
+                    <label>
+                      Ancho de autor · {authorWidth} px
+                      <input
+                        aria-label="Ancho de autor"
                         type="range"
-                        min={MIN_REFS_COL_WIDTH}
-                        max={MAX_REFS_COL_WIDTH}
-                        step="8"
-                        value={refsWidth}
-                        onChange={(e) => setRefsWidth(Number(e.target.value))}
+                        min="120"
+                        max="240"
+                        step="10"
+                        disabled={!showAuthor}
+                        value={authorWidth}
+                        onChange={(e) => setAuthorWidth(Number(e.target.value))}
                       />
                     </label>
-                  )}
-                  <label>
-                    Ancho del inspector · {inspectorSize} %
-                    <input
-                      aria-label="Ancho del inspector"
-                      type="range"
-                      min="30"
-                      max="60"
-                      step="2"
-                      value={inspectorSize}
-                      onChange={(e) => setInspectorSize(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              </details>
-            )}
-            <button
-              className="button"
-              aria-expanded={inspectorOpen}
-              aria-controls="commit-inspector"
-              onClick={() => setInspectorOpen(!inspectorOpen)}
-            >
-              {inspectorOpen ? "Ocultar detalle" : "Mostrar detalle"}
-            </button>
+                    {isTributary && (
+                      <label>
+                        Ancho de Rama / Tag · {refsWidth} px
+                        <input
+                          aria-label="Ancho de Rama / Tag"
+                          type="range"
+                          min={MIN_REFS_COL_WIDTH}
+                          max={MAX_REFS_COL_WIDTH}
+                          step="8"
+                          value={refsWidth}
+                          onChange={(e) => setRefsWidth(Number(e.target.value))}
+                        />
+                      </label>
+                    )}
+                    <label>
+                      Ancho del inspector · {inspectorSize} %
+                      <input
+                        aria-label="Ancho del inspector"
+                        type="range"
+                        min="30"
+                        max="60"
+                        step="2"
+                        value={inspectorSize}
+                        onChange={(e) =>
+                          setInspectorSize(Number(e.target.value))
+                        }
+                      />
+                    </label>
+                  </div>
+                </details>
+              )}
+              <button
+                className="button"
+                aria-expanded={inspectorOpen}
+                aria-controls="commit-inspector"
+                onClick={() => setInspectorOpen(!inspectorOpen)}
+              >
+                {inspectorOpen ? "Ocultar detalle" : "Mostrar detalle"}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
         {repo?.head && !repo.branch && (
           <div className="banner warning">
             HEAD separado: estás inspeccionando un commit sin una rama activa.
@@ -3525,7 +3575,7 @@ function App() {
               ))}
             </div>
           ) : !repo ? (
-            <div className="empty-state">
+            <div className="empty-state welcome-screen">
               <span className="empty-icon">
                 <img
                   src="/ravengit.svg"
@@ -3554,26 +3604,91 @@ function App() {
                   type="button"
                   className="button"
                   disabled={busy}
-                  onClick={() => setCreation("clone")}
+                  onClick={() => {
+                    setCreationExistingPath("");
+                    setCreationInitialKind("new");
+                    setCreation("clone");
+                  }}
                 >
+                  <DownloadIcon
+                    aria-hidden="true"
+                    className="welcome-action-icon tone-forge"
+                  />
                   Clonar URL…
                 </button>
                 <button
                   type="button"
                   className="button"
                   disabled={busy}
-                  onClick={() => setCreation("initialize")}
+                  onClick={() => {
+                    setCreationExistingPath("");
+                    setCreationInitialKind("new");
+                    setCreation("initialize");
+                  }}
                 >
+                  <PlusCircledIcon
+                    aria-hidden="true"
+                    className="welcome-action-icon tone-green"
+                  />
                   Crear nuevo…
                 </button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => setQuickGuideOpen(true)}
-                >
-                  Guía rápida
-                </button>
               </div>
+              <div className="welcome-drop-hint">
+                <UploadIcon className="tone-git" aria-hidden="true" />
+                <span>
+                  Arrastra aquí una carpeta para abrir o inicializar un
+                  repositorio Git
+                </span>
+              </div>
+              {welcomeRepos.length > 0 && (
+                <section
+                  className="welcome-recents"
+                  aria-label="Repositorios recientes y fijados"
+                >
+                  <div className="welcome-recents-header">
+                    <span>REPOSITORIOS RECIENTES Y FIJADOS</span>
+                    <button
+                      type="button"
+                      className="welcome-recents-all"
+                      disabled={busy}
+                      onClick={() => setLibraryOpen(true)}
+                    >
+                      Ver biblioteca completa…
+                    </button>
+                  </div>
+                  <div className="welcome-repo-list">
+                    {welcomeRepos.map((item) => {
+                      const when = formatRelativeOpened(item.lastOpened);
+                      return (
+                        <button
+                          key={item.path}
+                          type="button"
+                          className="welcome-repo-row"
+                          disabled={busy}
+                          onClick={() => void openRepositoryPath(item.path)}
+                          title={item.path}
+                        >
+                          <span
+                            className={`welcome-repo-pin${item.pinned ? " pinned" : ""}`}
+                            aria-hidden="true"
+                          >
+                            {item.pinned ? <StarFilledIcon /> : <StarIcon />}
+                          </span>
+                          <span className="welcome-repo-meta">
+                            <strong>{item.name}</strong>
+                            <span className="welcome-repo-path">
+                              {item.path}
+                            </span>
+                          </span>
+                          {when && (
+                            <span className="welcome-repo-time">{when}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
               <span className="empty-note">
                 Sin cuentas. Sin conexión. Datos reales de Git.
               </span>
@@ -3763,43 +3878,45 @@ function App() {
           </div>
         )}
       </section>
-      <CommitInspector
-        repo={repo}
-        view={view}
-        inspectorOpen={inspectorOpen}
-        inspectorSize={inspectorSize}
-        draggingSplit={draggingSplit}
-        active={active}
-        commits={commits}
-        writing={writing}
-        parentIndex={parentIndex}
-        commitFiles={commitFiles}
-        filesBusy={filesBusy}
-        selectedFile={selectedFile}
-        commitIgnoreWhitespace={commitIgnoreWhitespace}
-        commitContextLines={commitContextLines}
-        diff={diff}
-        diffBusy={diffBusy}
-        diffError={diffError}
-        commitImageDiff={commitImageDiff}
-        preferTextForImage={preferTextForImage}
-        simpleMode={simpleMode}
-        onStartResize={startInspectorResize}
-        onChangeInspectorSize={setInspectorSize}
-        onCopyText={copyText}
-        onJump={jump}
-        onTagCommit={(hash) => setTagTarget(hash)}
-        onReplayCommit={(kind, commit) => setReplay({ kind, commit })}
-        onSelectFile={setSelectedFile}
-        onOpenFileHistory={(path, revision) =>
-          setFileHistoryTarget({ path, revision })
-        }
-        onOpenBlame={(path, revision) => setBlameTarget({ path, revision })}
-        onChangeParentIndex={setParentIndex}
-        onPreferTextForImage={setPreferTextForImage}
-        onIgnoreWhitespaceChange={setCommitIgnoreWhitespace}
-        onContextLinesChange={setCommitContextLines}
-      />
+      {repo && (
+        <CommitInspector
+          repo={repo}
+          view={view}
+          inspectorOpen={inspectorOpen}
+          inspectorSize={inspectorSize}
+          draggingSplit={draggingSplit}
+          active={active}
+          commits={commits}
+          writing={writing}
+          parentIndex={parentIndex}
+          commitFiles={commitFiles}
+          filesBusy={filesBusy}
+          selectedFile={selectedFile}
+          commitIgnoreWhitespace={commitIgnoreWhitespace}
+          commitContextLines={commitContextLines}
+          diff={diff}
+          diffBusy={diffBusy}
+          diffError={diffError}
+          commitImageDiff={commitImageDiff}
+          preferTextForImage={preferTextForImage}
+          simpleMode={simpleMode}
+          onStartResize={startInspectorResize}
+          onChangeInspectorSize={setInspectorSize}
+          onCopyText={copyText}
+          onJump={jump}
+          onTagCommit={(hash) => setTagTarget(hash)}
+          onReplayCommit={(kind, commit) => setReplay({ kind, commit })}
+          onSelectFile={setSelectedFile}
+          onOpenFileHistory={(path, revision) =>
+            setFileHistoryTarget({ path, revision })
+          }
+          onOpenBlame={(path, revision) => setBlameTarget({ path, revision })}
+          onChangeParentIndex={setParentIndex}
+          onPreferTextForImage={setPreferTextForImage}
+          onIgnoreWhitespaceChange={setCommitIgnoreWhitespace}
+          onContextLinesChange={setCommitContextLines}
+        />
+      )}
       {(operationResults.length > 0 || notice) && (
         <div className="toast-stack" aria-label="Notificaciones">
           {notice && (

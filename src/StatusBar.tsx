@@ -76,7 +76,8 @@ export default function StatusBar({
           </>
         ) : (
           <>
-            <CommitIcon /> Git local · Sin publicación automática
+            <CommitIcon className="tone-green" aria-hidden="true" /> Git local ·
+            Sin publicación automática
           </>
         )}
       </span>

@@ -1475,8 +1475,8 @@ p {
   transform: translateY(-1.5px) rotate(-4deg);
 }
 .command-action:hover:not(:disabled) .anim-tilt,
-.header-appearance-btn:hover:not(:disabled) .anim-tilt,
-.workspace-tools > summary:hover .anim-tilt {
+.header-settings-item:hover:not(:disabled) .anim-tilt,
+.workspace-tools-trigger:hover:not(:disabled) .anim-tilt {
   transform: rotate(-10deg) scale(1.06);
 }
 .header-icon-btn:hover:not(:disabled) .anim-book-right {

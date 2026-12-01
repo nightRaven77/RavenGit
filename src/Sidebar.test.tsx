@@ -138,7 +138,35 @@ it("filtra ramas, tags y worktrees en la barra lateral y permite limpiar", async
   );
   expect((filter as HTMLInputElement).value).toBe("");
   expect(screen.getByRole("button", { name: /^main/i })).toBeTruthy();
+
+  const toolsBtn = screen.getByRole("button", { name: /Herramientas/ });
+  await userEvent.click(toolsBtn);
+  const toolsMenu = screen.getByRole("menu", {
+    name: "Herramientas del repositorio",
+  });
+  expect(toolsMenu).toBeTruthy();
+  expect(screen.getByText("OPERACIONES GIT")).toBeTruthy();
+  expect(screen.getByText("SEGURIDAD Y RESCATE")).toBeTruthy();
+  expect(screen.getByText("AVANZADO Y FORGE")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^main/i })).toBeTruthy();
+
+  await userEvent.keyboard("{Escape}");
   expect(
-    screen.getByText("Herramientas", { selector: "summary" }),
+    screen.queryByRole("menu", { name: "Herramientas del repositorio" }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(toolsBtn);
+
+  const repoMenuBtn = screen.getByRole("button", {
+    name: "Acciones de repositorio",
+  });
+  await userEvent.click(repoMenuBtn);
+  expect(
+    screen.getByRole("menuitem", { name: "Biblioteca de repositorios…" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("menuitem", { name: "Nuevo repositorio…" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("menuitem", { name: "Clonar repositorio…" }),
   ).toBeTruthy();
 });

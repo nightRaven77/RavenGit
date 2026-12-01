@@ -27,9 +27,6 @@
   font-size: 10px;
   color: var(--text-muted);
 }
-.change-group h2 svg {
-  color: var(--accent);
-}
 .change-bulk-actions {
   display: flex;
   align-items: center;

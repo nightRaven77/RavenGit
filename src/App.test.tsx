@@ -132,11 +132,9 @@ it("abre la recuperación de respaldos desde Herramientas sin restaurar automát
       : fallback(command, args),
   );
   await opened();
+  await userEvent.click(screen.getByRole("button", { name: /Herramientas/ }));
   await userEvent.click(
-    screen.getByText("Herramientas", { selector: "summary" }),
-  );
-  await userEvent.click(
-    screen.getByRole("button", { name: "Recuperar respaldo de conflicto…" }),
+    screen.getByRole("menuitem", { name: "Recuperar respaldo de conflicto…" }),
   );
   await screen.findByRole("heading", {
     name: "Recuperar respaldo de conflicto",
@@ -1019,15 +1017,16 @@ it("abre Ramas desde la barra y conserva la navegación accesible", async () => 
       .getByRole("link", { name: "Saltar al contenido" })
       .getAttribute("href"),
   ).toBe("#branches-content");
+  await userEvent.click(screen.getByRole("button", { name: /Herramientas/ }));
   expect(
     within(
-      screen.getByRole("navigation", {
+      screen.getByRole("menu", {
         name: "Herramientas del repositorio",
       }),
     )
-      .getByRole("button", { name: "Ramas" })
-      .getAttribute("aria-current"),
-  ).toBe("page");
+      .getByRole("menuitem", { name: "Ramas" })
+      .classList.contains("active"),
+  ).toBe(true);
   expect(api.mock.calls.some(([command]) => command === "edit_branch")).toBe(
     false,
   );
@@ -1068,9 +1067,7 @@ it("crea y abre un repositorio nuevo sin requerir uno activo", async () => {
       : fallback(command, args),
   );
   render(<App />);
-  await userEvent.click(
-    screen.getByRole("button", { name: "Nuevo repositorio…" }),
-  );
+  await userEvent.click(screen.getByRole("button", { name: "Crear nuevo…" }));
   await screen.findByRole("dialog", { name: "Nuevo repositorio" });
   expect(
     api.mock.calls.some(([command]) => command === "initialize_repository"),
@@ -1108,9 +1105,7 @@ it("clona y abre la copia desde el lateral sin alterar la inicialización", asyn
       : fallback(command, args),
   );
   render(<App />);
-  await userEvent.click(
-    screen.getByRole("button", { name: "Clonar repositorio…" }),
-  );
+  await userEvent.click(screen.getByRole("button", { name: "Clonar URL…" }));
   await screen.findByRole("dialog", { name: "Clonar repositorio" });
   await userEvent.type(
     screen.getByRole("textbox", { name: "URL o ruta local del origen" }),
@@ -1156,7 +1151,9 @@ it("tras mover la carpeta activa a Papelera limpia la selección y conserva el a
     return fallback(command, args);
   });
   await opened();
-  await userEvent.click(screen.getByRole("button", { name: /^Repositorios/ }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Biblioteca de repositorios" }),
+  );
   await userEvent.click(
     await screen.findByRole("button", {
       name: `Quitar ${repo.name} de la lista`,
@@ -1228,11 +1225,16 @@ it("permite abrir el repositorio activo en editor, terminal y explorador desde e
   });
 });
 
-it("aplica y persiste cambios de tema y paleta del grafo desde Apariencia en el encabezado y Herramientas", async () => {
+it("aplica y persiste cambios de tema y paleta del grafo desde Apariencia en Ajustes y ayuda", async () => {
   render(<App />);
   const header = document.querySelector("header.command-bar")!;
   await userEvent.click(
-    within(header as HTMLElement).getByRole("button", { name: "Apariencia" }),
+    within(header as HTMLElement).getByRole("button", {
+      name: "Ajustes y ayuda",
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /Apariencia y colores/ }),
   );
   await screen.findByRole("heading", { name: "Apariencia y colores" });
 
@@ -1259,10 +1261,12 @@ it("aplica y persiste cambios de tema y paleta del grafo desde Apariencia en el 
 
   await userEvent.click(screen.getByRole("button", { name: "Cerrar" }));
   await userEvent.click(
-    screen.getByText("Herramientas", { selector: "summary" }),
+    within(header as HTMLElement).getByRole("button", {
+      name: "Ajustes y ayuda",
+    }),
   );
   await userEvent.click(
-    screen.getByRole("button", { name: "Apariencia y colores…" }),
+    screen.getByRole("menuitem", { name: /Apariencia y colores/ }),
   );
   await screen.findByRole("heading", { name: "Apariencia y colores" });
 });
@@ -2071,7 +2075,7 @@ it("abre Búsqueda avanzada y salta al inspector para un commit fuera de los pri
   await screen.findByRole("tab", { name: /RavenGit Fixture/ });
 
   await userEvent.click(
-    screen.getByRole("button", { name: "Búsqueda avanzada…" }),
+    screen.getByRole("button", { name: "Búsqueda avanzada" }),
   );
   const dialogEl = await screen.findByRole("dialog");
   await userEvent.type(within(dialogEl).getByLabelText("Mensaje"), "histórico");
@@ -2439,9 +2443,10 @@ it("abre Snapshots locales y dispara vista previa de Undo con Cmd/Ctrl+Z solo fu
   fireEvent.keyDown(searchBox, { key: "z", ctrlKey: true });
   expect(api).not.toHaveBeenCalledWith("preview_undo", expect.anything());
 
-  // Abrir Snapshots locales desde el sidebar
+  // Abrir Snapshots locales desde Herramientas
+  await userEvent.click(screen.getByRole("button", { name: /Herramientas/ }));
   await userEvent.click(
-    screen.getByRole("button", { name: "Snapshots locales…" }),
+    screen.getByRole("menuitem", { name: "Snapshots locales…" }),
   );
   const snapDialog = await screen.findByRole("dialog");
   expect(
@@ -2548,8 +2553,9 @@ it("abre Git LFS y Submódulos desde el sidebar y navega entre ambas pestañas",
   await userEvent.click(screen.getByRole("button", { name: "Abrir" }));
   await screen.findByRole("tab", { name: /RavenGit Fixture/ });
 
+  await userEvent.click(screen.getByRole("button", { name: /Herramientas/ }));
   await userEvent.click(
-    screen.getByRole("button", { name: "Git LFS y Submódulos…" }),
+    screen.getByRole("menuitem", { name: "Git LFS y Submódulos…" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(
@@ -2596,7 +2602,12 @@ it("renderiza el grafo estilo Tributary por defecto y permite cambiar a Compacto
 
   const header = document.querySelector("header.command-bar")!;
   await userEvent.click(
-    within(header as HTMLElement).getByRole("button", { name: "Apariencia" }),
+    within(header as HTMLElement).getByRole("button", {
+      name: "Ajustes y ayuda",
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /Apariencia y colores/ }),
   );
   await userEvent.click(
     screen.getByRole("button", { name: /Compacto \(Puntos\)/ }),
@@ -2684,7 +2695,12 @@ it("colapsa remotos sincronizados, muestra separadores temporales y persiste sho
   // Cambiar a Compacto oculta los separadores temporales
   const header = document.querySelector("header.command-bar")!;
   await userEvent.click(
-    within(header as HTMLElement).getByRole("button", { name: "Apariencia" }),
+    within(header as HTMLElement).getByRole("button", {
+      name: "Ajustes y ayuda",
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /Apariencia y colores/ }),
   );
   await userEvent.click(
     await screen.findByRole("button", { name: /Compacto \(Puntos\)/ }),
@@ -2723,9 +2739,7 @@ it("alterna Modo Simple en un clic, simplifica la interfaz y persiste simpleMode
 
   const toggleBtn = screen.getByRole("button", { name: "Activar Modo Simple" });
   expect(toggleBtn.textContent).toBe("Completo");
-  expect(
-    screen.getByText("Herramientas", { selector: "summary" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Herramientas/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Stash" })).toBeTruthy();
 
   await userEvent.click(toggleBtn);
@@ -2734,12 +2748,10 @@ it("alterna Modo Simple en un clic, simplifica la interfaz y persiste simpleMode
   expect(
     screen.getByRole("button", { name: "Modo Simple activo" }).textContent,
   ).toBe("Simple");
-  expect(
-    screen.queryByText("Herramientas", { selector: "summary" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: /Herramientas/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "Stash" })).toBeNull();
   expect(
-    screen.queryByRole("button", { name: "Búsqueda avanzada…" }),
+    screen.queryByRole("button", { name: "Búsqueda avanzada" }),
   ).toBeNull();
   expect(
     screen.getByRole("button", { name: "Modo Simple · Cambiar a Completo" }),
@@ -2752,9 +2764,7 @@ it("alterna Modo Simple en un clic, simplifica la interfaz y persiste simpleMode
     screen.getByRole("button", { name: "Modo Simple activo" }),
   );
   expect(document.documentElement.dataset.simpleMode).toBe("false");
-  expect(
-    screen.getByText("Herramientas", { selector: "summary" }),
-  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: /Herramientas/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Stash" })).toBeTruthy();
   expect(api).toHaveBeenCalledWith("save_app_settings", {
     settings: expect.objectContaining({ simpleMode: false }),
@@ -2811,7 +2821,10 @@ it("consulta PRs/MRs sólo de forma explícita opt-in y muestra badge #42 en la 
     api.mock.calls.some(([command]) => command === "fetch_pull_requests"),
   ).toBe(false);
 
-  await userEvent.click(screen.getByRole("button", { name: "PR / MR" }));
+  await userEvent.click(screen.getByRole("button", { name: /Herramientas/ }));
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /Pull Requests e Issues/ }),
+  );
   const fetchBtn = await screen.findByRole("button", {
     name: "Consultar PRs / MRs",
   });
@@ -2829,10 +2842,13 @@ it("consulta PRs/MRs sólo de forma explícita opt-in y muestra badge #42 en la 
   expect(prPill?.textContent).toBe("#42");
 });
 
-it("abre la Guía rápida desde la pantalla de bienvenida y enlaza con Atajos de teclado", async () => {
+it("abre la Guía rápida desde Ajustes y ayuda en bienvenida y enlaza con Atajos de teclado", async () => {
   render(<App />);
 
-  await userEvent.click(screen.getByRole("button", { name: "Guía rápida" }));
+  await userEvent.click(
+    screen.getByRole("button", { name: "Ajustes y ayuda" }),
+  );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Guía rápida…" }));
   expect(
     await screen.findByRole("heading", { name: "Guía rápida de RavenGit" }),
   ).toBeTruthy();
@@ -2849,12 +2865,13 @@ it("abre la Guía rápida desde la pantalla de bienvenida y enlaza con Atajos de
   ).toBeNull();
 });
 
-it("abre la Guía rápida desde la barra superior al tener un repositorio abierto", async () => {
+it("abre la Guía rápida desde Ajustes y ayuda al tener un repositorio abierto", async () => {
   await opened();
 
   await userEvent.click(
-    screen.getByRole("button", { name: "Guía rápida de RavenGit" }),
+    screen.getByRole("button", { name: "Ajustes y ayuda" }),
   );
+  await userEvent.click(screen.getByRole("menuitem", { name: "Guía rápida…" }));
   expect(
     await screen.findByRole("heading", { name: "Guía rápida de RavenGit" }),
   ).toBeTruthy();
@@ -2866,5 +2883,55 @@ it("abre la Guía rápida desde la barra superior al tener un repositorio abiert
     expect(
       screen.queryByRole("heading", { name: "Guía rápida de RavenGit" }),
     ).toBeNull(),
+  );
+});
+
+it("muestra repositorios recientes y fijados en la bienvenida sin barras deshabilitadas y los abre en un clic", async () => {
+  const customLibrary = {
+    version: 2,
+    collections: [],
+    repositories: [
+      {
+        path: "/fixture/reciente",
+        name: "Reciente",
+        pinned: false,
+        lastOpened: Date.now() - 120_000,
+        preferences,
+        collectionId: null,
+      },
+      {
+        path: repo.path,
+        name: "Fijado Principal",
+        pinned: true,
+        lastOpened: Date.now() - 3_600_000,
+        preferences,
+        collectionId: null,
+      },
+    ],
+  };
+  const fallback = api.getMockImplementation()!;
+  api.mockImplementation(async (command, args) =>
+    command === "read_repository_library"
+      ? structuredClone(customLibrary)
+      : fallback(command, args),
+  );
+
+  render(<App />);
+
+  expect(screen.queryByRole("button", { name: "Push" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Herramientas/ })).toBeNull();
+
+  const recentsSection = await screen.findByRole("region", {
+    name: "Repositorios recientes y fijados",
+  });
+  const rows = within(recentsSection).getAllByRole("button", {
+    name: /Fijado Principal|Reciente/,
+  });
+  expect(rows[0].textContent).toContain("Fijado Principal");
+  expect(rows[1].textContent).toContain("Reciente");
+
+  await userEvent.click(rows[0]);
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("open_repository", { path: repo.path }),
   );
 });

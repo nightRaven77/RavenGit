@@ -947,7 +947,7 @@ export default function ChangesPanel({
                     })
                   }
                 >
-                  <PlusIcon />
+                  <PlusIcon className="tone-green" aria-hidden="true" />
                 </button>
                 <button
                   type="button"
@@ -960,7 +960,7 @@ export default function ChangesPanel({
                     setRestoreTarget({ path: e.path, isRedo: false })
                   }
                 >
-                  <ResetIcon />
+                  <ResetIcon className="tone-safety" aria-hidden="true" />
                 </button>
               </>
             ) : (
@@ -975,7 +975,7 @@ export default function ChangesPanel({
                   void apply(null, undefined, { path: e.path, area: "staged" })
                 }
               >
-                <MinusIcon />
+                <MinusIcon className="tone-amber" aria-hidden="true" />
               </button>
             )}
           </div>
@@ -1276,7 +1276,7 @@ export default function ChangesPanel({
                 onClick={onOpenStash}
                 disabled={writing || loading}
               >
-                <ArchiveIcon />
+                <ArchiveIcon className="tone-amber" aria-hidden="true" />
                 Stash…
               </button>
             )}
@@ -1285,7 +1285,7 @@ export default function ChangesPanel({
               onClick={reload}
               disabled={writing || loading}
             >
-              <ReloadIcon />
+              <ReloadIcon className="tone-git" aria-hidden="true" />
               Actualizar cambios
             </button>
           </div>
@@ -1477,7 +1477,11 @@ export default function ChangesPanel({
                 aria-label={group.title}
               >
                 <h2>
-                  {group.area === "staged" ? <CheckIcon /> : <FileTextIcon />}
+                  {group.area === "staged" ? (
+                    <CheckIcon className="tone-green" aria-hidden="true" />
+                  ) : (
+                    <FileTextIcon className="tone-amber" aria-hidden="true" />
+                  )}
                   {group.title}
                   <span>{group.entries.length}</span>
                 </h2>
@@ -1529,7 +1533,7 @@ export default function ChangesPanel({
                           )
                         }
                       >
-                        <PlusIcon />
+                        <PlusIcon className="tone-git" aria-hidden="true" />
                         Preparar seleccionados
                       </button>
                       <button
@@ -1558,7 +1562,7 @@ export default function ChangesPanel({
                           )
                         }
                       >
-                        <CheckIcon />
+                        <CheckIcon className="tone-green" aria-hidden="true" />
                         Preparar todos
                       </button>
                     </div>
@@ -1583,7 +1587,10 @@ export default function ChangesPanel({
                           disabled={!canWrite}
                           onClick={() => void unstageAll()}
                         >
-                          <MinusIcon />
+                          <MinusIcon
+                            className="tone-safety"
+                            aria-hidden="true"
+                          />
                           Quitar todos
                         </button>
                       </div>

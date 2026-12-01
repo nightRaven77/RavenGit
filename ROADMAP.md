@@ -42,9 +42,9 @@ Mejoras orientadas a extender la disponibilidad de RavenGit y optimizar flujos d
 - [x] **Soporte para Submódulos Git:**
   - Visualización del estado de submódulos en el panel integrado.
   - Inicialización y actualización atómica de referencias de submódulos.
-- [ ] **Flujos de Trabajo Remotos (opt-in):**
+- [x] **Flujos de Trabajo Remotos (opt-in):**
   - [x] Detección explícita bajo demanda de Pull Requests / Merge Requests asociados a ramas remotas en GitHub y GitLab.
-  - [ ] Accesos directos para creación de ramas basadas en incidencias.
+  - [x] Accesos directos para creación de ramas basadas en incidencias (pestaña opt-in de incidencias/issues vía `gh` / `glab` con nombre sugerido).
 - [x] **Filtros Avanzados en el Historial:**
   - Búsqueda profunda por rango de fechas, rutas de archivos, búsqueda en código (`-S` / `-G`), historial `--follow`, *Git Blame* y expresiones regulares.
 - [x] **Modo Simple (interfaz guiada):**
@@ -54,9 +54,9 @@ Mejoras orientadas a extender la disponibilidad de RavenGit y optimizar flujos d
 
 ## 🧭 Próximas mejoras (post-2.0.0)
 
-- [ ] **Sincronización opcional de etiquetas (tags) en Fetch:**
-  - Opción explícita en Fetch / Remotos (o acción dedicada en Etiquetas) para descargar tags remotos sin cambiar el comportamiento seguro por defecto (`--no-tags`).
-  - Garantizar que nunca sobrescriba etiquetas locales existentes ni realice `--prune-tags` implícito.
+- [x] **Sincronización opcional de etiquetas (tags) en Fetch:**
+  - Opción explícita en *Fetch / Remotos* y *Pull* para descargar etiquetas remotas nuevas sin cambiar el comportamiento seguro por defecto (`--no-tags`).
+  - Garantiza que nunca sobrescriba etiquetas locales existentes ni realice `--prune-tags` implícito.
 
 ---
 

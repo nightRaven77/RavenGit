@@ -8,6 +8,20 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ## [Unreleased]
 
+### Añadido
+- **Deshacer cambios ampliado y por lote:** descarte seguro de archivos sin seguimiento (*untracked*), restauración de archivos eliminados y restauración múltiple seleccionada con respaldo atómico y opción de rehacer.
+- **Gestión de exclusiones (`.gitignore` y `.git/info/exclude`):** diálogo con sugerencias de patrón (archivo, extensión, carpeta o personalizado), detección de archivos rastreados y opción de retirar del índice (`git rm --cached`).
+- **Ignorar localmente (`git update-index --assume-unchanged`):** marcado individual de archivos rastreados y sección desplegable en *Cambios* para listar y restaurar el seguimiento normal.
+- **Inicialización de carpetas existentes y apertura directa:** modo *Carpeta existente* en *Nuevo repositorio* y acceso directo *Inicializar repositorio aquí…* al abrir una carpeta sin Git (`NOT_WORKTREE`).
+- **Mover archivos/carpetas y repositorios completos:** traslado o renombrado interno (`git mv` / `fs::rename`) desde *Cambios* o la Paleta de comandos, y traslado completo de la carpeta de un repositorio en disco desde la Biblioteca actualizando biblioteca, confianza y pestaña abierta.
+- **Sincronización opcional de etiquetas en Fetch:** casilla opt-in en *Remotos* y *Pull* para importar etiquetas remotas nuevas sin sobrescribir etiquetas locales ni hacer prune (`--no-tags` activo por defecto).
+- **Incidencias / Issues opt-in y creación de ramas:** pestaña *Incidencias / Issues* en *Pull Requests e Issues* (GitHub `gh` y GitLab `glab`) con generación de nombre sugerido y creación directa de rama.
+- **Mejoras progresivas de productividad en *Cambios*:** botón *Quitar todos* (`unstage_files`), filtro rápido de archivos, acceso directo *Stash…*, menú contextual completo en filas (incluyendo abrir archivo en editor o mostrar en explorador), acciones rápidas al pasar cursor/foco, vista conmutable `Lista` / `Árbol` persistida con menú contextual de carpeta y apertura de carpetas al arrastrar y soltar sobre la ventana.
+
+### Cambiado
+- **Notificaciones con auto-ocultación y modales unificados:** duración configurable (*Normal 5 s*, *Larga 9 s*, *Manual*) en *Apariencia*, barra de progreso con pausa al pasar cursor o foco (sin ocultar errores, advertencias ni progreso), pila flotante de avisos y cabeceras/cierre unificados en diálogos (incluyendo `RestoreDialog`).
+- **Rediseño UX/UI del espacio de trabajo y pantalla principal:** menú **Herramientas Git** como popover flotante categorizado en 3 bloques (*Operaciones Git*, *Seguridad y rescate*, *Avanzado y Forge*) manteniendo visible el árbol de ramas; consolidación de preferencias y ayuda global en el menú superior **Ajustes y ayuda** manteniendo `Simple / Completo` en la barra superior; pantalla de bienvenida limpia sin barras deshabilitadas con lista de **Repositorios recientes y fijados**; cabecera compacta `+` en el sidebar; búsqueda avanzada (`⌘⇧F`) integrada en la barra de historial; e iconos con paleta de color semántica unificada en toda la interfaz.
+
 ## [2.0.0] - 2026-11-26
 
 Nueva generación visual y de motor híbrido local-first para RavenGit, conservando **100 % de compatibilidad** con la biblioteca (`library-v1.json`) y preferencias (`settings-v1.json`) de `1.0.x`. Ver [notas de entrega](docs/releases/2.0.0.md).

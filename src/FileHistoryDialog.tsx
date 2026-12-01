@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import DiffViewer from "./DiffViewer";
 import type {
   Commit,
@@ -167,9 +168,13 @@ export default function FileHistoryDialog({
       </header>
 
       {error && (
-        <div className="banner error" role="alert">
-          <span>{error}</span>
-        </div>
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
+          {error}
+        </DialogBanner>
       )}
 
       <div className="search-dialog-split">
@@ -281,9 +286,7 @@ export default function FileHistoryDialog({
                 {diffBusy ? (
                   <p className="search-dialog-empty">Cargando diff…</p>
                 ) : diffError ? (
-                  <div className="banner error" role="alert">
-                    <span>{diffError}</span>
-                  </div>
+                  <DialogBanner variant="error">{diffError}</DialogBanner>
                 ) : diff?.text ? (
                   <DiffViewer
                     text={diff.text}

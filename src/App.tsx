@@ -13,9 +13,15 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   CommitIcon,
+  DownloadIcon,
   ExclamationTriangleIcon,
   MagnifyingGlassIcon,
   OpenInNewWindowIcon,
+  PlusCircledIcon,
+  ReloadIcon,
+  StarFilledIcon,
+  StarIcon,
+  UploadIcon,
 } from "@radix-ui/react-icons";
 import { layoutGraph, graphPixelWidth } from "./graph";
 import CommitInspector from "./CommitInspector";
@@ -69,21 +75,44 @@ import {
   applyAppearance,
   isGraphPaletteId,
   isGraphStyleId,
+  isNotificationDuration,
   isThemeId,
   loadCachedAppearance,
+  notificationDurationMs,
   resolveGraphColors,
+  saveCachedNotificationDuration,
   type AppSettings,
   type ExternalAppsState,
   type ExternalPreferences,
   type GraphPaletteId,
   type GraphStyleId,
+  type NotificationDuration,
   type SnapshotPreferences,
   type ThemeId,
 } from "./themes";
 import OpenExternalMenu from "./OpenExternalMenu";
-import type { RepositoryLibrary, HistoryPreferences } from "./library";
+import type {
+  RepositoryLibrary,
+  HistoryPreferences,
+  LibraryEntry,
+} from "./library";
+function formatRelativeOpened(lastOpened: number): string {
+  if (!lastOpened || lastOpened <= 0) return "";
+  const diffMs = Date.now() - lastOpened;
+  if (diffMs >= 0 && diffMs < 60_000) return "Ahora";
+  const minutes = Math.floor(diffMs / 60_000);
+  if (minutes >= 1 && minutes < 60) return `hace ${minutes} min`;
+  const hours = Math.floor(diffMs / 3_600_000);
+  if (hours >= 1 && hours < 24) return `hace ${hours} h`;
+  const days = Math.floor(diffMs / 86_400_000);
+  if (days >= 1 && days < 30) return `hace ${days} d`;
+  return new Date(lastOpened).toLocaleDateString();
+}
 import ChangesPanel from "./ChangesPanel";
-import OperationNotice, { type OperationResult } from "./OperationNotice";
+import OperationNotice, {
+  AutoHideBanner,
+  type OperationResult,
+} from "./OperationNotice";
 import CommandBar from "./CommandBar";
 
 const RemotesPanel = lazy(() => import("./RemotesPanel"));
@@ -117,9 +146,15 @@ const ActivityDialog = lazy(() => import("./ActivityDialog"));
 const ShortcutsDialog = lazy(() => import("./ShortcutsDialog"));
 const QuickGuideDialog = lazy(() => import("./QuickGuideDialog"));
 const PullRequestsDialog = lazy(() => import("./PullRequestsDialog"));
+import MovePathDialog from "./MovePathDialog";
 import { buildTributaryItems } from "./historyGroups";
 import {
+  activityEvent,
+  emitActivity,
+  formatElapsed,
+  nextOperationId,
   operationEvent,
+  type ActivityState,
   type OperationKey,
   type OperationReport,
   type OperationStatus,
@@ -138,6 +173,10 @@ function App() {
   const [simpleMode, setSimpleMode] = useState<boolean>(
     () => loadCachedAppearance().simpleMode,
   );
+  const [notificationDuration, setNotificationDuration] =
+    useState<NotificationDuration>(
+      () => loadCachedAppearance().notificationDuration,
+    );
   const [externalPreferences, setExternalPreferences] =
     useState<ExternalPreferences>(DEFAULT_APP_SETTINGS.external);
   const [externalApps, setExternalApps] = useState<ExternalAppsState | null>(
@@ -152,6 +191,7 @@ function App() {
   const snapshotsTouchedRef = useRef(false);
   const graphStyleTouchedRef = useRef(false);
   const simpleModeTouchedRef = useRef(false);
+  const notificationDurationTouchedRef = useRef(false);
   const startupRestoredRef = useRef(false);
   const lastFocusRefreshRef = useRef(0);
   tabsRef.current = tabs;
@@ -180,6 +220,12 @@ function App() {
   }
   const [writing, setWriting] = useState(false);
   const [creation, setCreation] = useState<"initialize" | "clone" | null>(null);
+  const [creationInitialKind, setCreationInitialKind] = useState<
+    "new" | "existing"
+  >("new");
+  const [creationExistingPath, setCreationExistingPath] = useState("");
+  const [uninitializedFolderPath, setUninitializedFolderPath] = useState("");
+  const [dragHovering, setDragHovering] = useState(false);
   const [tagTarget, setTagTarget] = useState<string | null>(null);
   const [tagPublication, setTagPublication] = useState<
     string | null | undefined
@@ -187,6 +233,11 @@ function App() {
   const [operationResults, setOperationResults] = useState<OperationResult[]>(
     [],
   );
+  const [activeActivities, setActiveActivities] = useState<
+    { id: string; label: string; detail?: string; startedAt: number }[]
+  >([]);
+  const operationStartMapRef = useRef<Map<string, number>>(new Map());
+  const busyStartRef = useRef<number | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [stashOpen, setStashOpen] = useState(false);
   const [worktreeOpen, setWorktreeOpen] = useState(false);
@@ -244,9 +295,12 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [quickGuideOpen, setQuickGuideOpen] = useState(false);
   const [prDialogOpen, setPrDialogOpen] = useState(false);
+  const [movePathOpen, setMovePathOpen] = useState(false);
   const [pullRequestsByRepo, setPullRequestsByRepo] = useState<
     Record<string, PullRequestItem[]>
   >({});
+  const [welcomeRepos, setWelcomeRepos] = useState<LibraryEntry[]>([]);
+  const [welcomeRefreshTick, setWelcomeRefreshTick] = useState(0);
   const [branchPreselect, setBranchPreselect] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -384,6 +438,11 @@ function App() {
           simpleModeTouchedRef.current = true;
           setSimpleMode(loaded.simpleMode);
         }
+        if (isNotificationDuration(loaded.notificationDuration)) {
+          notificationDurationTouchedRef.current = true;
+          setNotificationDuration(loaded.notificationDuration);
+          saveCachedNotificationDuration(loaded.notificationDuration);
+        }
         if (loaded.external) setExternalPreferences(loaded.external);
         if (loaded.snapshots) {
           snapshotsTouchedRef.current = true;
@@ -434,6 +493,7 @@ function App() {
     nextSnapshots = snapshotPrefs,
     nextStyle = graphStyle,
     nextSimpleMode = simpleMode,
+    nextNotificationDuration = notificationDuration,
   ): AppSettings {
     const payload: AppSettings = {
       version: 1,
@@ -446,6 +506,9 @@ function App() {
     }
     if (simpleModeTouchedRef.current) {
       payload.simpleMode = nextSimpleMode;
+    }
+    if (notificationDurationTouchedRef.current) {
+      payload.notificationDuration = nextNotificationDuration;
     }
     if (snapshotsTouchedRef.current) {
       payload.snapshots = nextSnapshots;
@@ -1052,6 +1115,28 @@ function App() {
       ),
     );
   }
+  function changeNotificationDuration(nextDuration: NotificationDuration) {
+    notificationDurationTouchedRef.current = true;
+    setNotificationDuration(nextDuration);
+    saveCachedNotificationDuration(nextDuration);
+    void persistSettings(
+      buildSettingsPayload(
+        theme,
+        graphPalette,
+        externalPreferences,
+        tabsRef.current,
+        activeTabIdRef.current,
+        snapshotPrefs,
+        graphStyle,
+        simpleMode,
+        nextDuration,
+      ),
+    ).catch((reason) =>
+      setNotice(
+        `No se pudo guardar la duración de notificaciones en disco: ${errorText(reason)}`,
+      ),
+    );
+  }
   async function saveExternalPreferences(nextExternal: ExternalPreferences) {
     setExternalPreferences(nextExternal);
     setExternalApps((current) =>
@@ -1106,17 +1191,28 @@ function App() {
     operation: OperationKey,
     repoId: string | undefined,
   ) {
+    let resolvedResult = result;
+    if (result.status === "progress") {
+      const startedAt =
+        result.startedAt ??
+        operationStartMapRef.current.get(result.id) ??
+        Date.now();
+      operationStartMapRef.current.set(result.id, startedAt);
+      resolvedResult = { ...result, startedAt };
+    } else {
+      operationStartMapRef.current.delete(result.id);
+    }
     setOperationResults((current) => [
-      result,
-      ...current.filter((item) => item.id !== result.id),
+      resolvedResult,
+      ...current.filter((item) => item.id !== resolvedResult.id),
     ]);
-    if (result.status === "progress") return;
+    if (resolvedResult.status === "progress") return;
     const status: Exclude<OperationStatus, "progress"> =
-      result.status === "confirmed" ||
-      result.status === "unchanged" ||
-      result.status === "warning" ||
-      result.status === "uncertain"
-        ? result.status
+      resolvedResult.status === "confirmed" ||
+      resolvedResult.status === "unchanged" ||
+      resolvedResult.status === "warning" ||
+      resolvedResult.status === "uncertain"
+        ? resolvedResult.status
         : "error";
     void invoke("record_activity", {
       id: repoId ?? null,
@@ -1127,6 +1223,100 @@ function App() {
       ),
     );
   }
+
+  useEffect(() => {
+    const receiveActivity = (event: Event) => {
+      const item = (event as CustomEvent<ActivityState>).detail;
+      if (!item) return;
+      setActiveActivities((current) => {
+        if (!item.active) {
+          return current.filter((entry) => entry.id !== item.id);
+        }
+        const existing = current.find((entry) => entry.id === item.id);
+        return [
+          ...current.filter((entry) => entry.id !== item.id),
+          {
+            id: item.id,
+            label: item.label,
+            detail: item.detail,
+            startedAt: existing?.startedAt ?? Date.now(),
+          },
+        ];
+      });
+    };
+    window.addEventListener(activityEvent, receiveActivity);
+    return () => window.removeEventListener(activityEvent, receiveActivity);
+  }, []);
+
+  useEffect(() => {
+    if (busy || loadingMore || writing) {
+      busyStartRef.current ??= Date.now();
+    } else {
+      busyStartRef.current = null;
+    }
+  }, [busy, loadingMore, writing]);
+
+  const latestProgressResult = operationResults.find(
+    (item) => item.status === "progress",
+  );
+  const latestActivity =
+    activeActivities.length > 0
+      ? activeActivities[activeActivities.length - 1]
+      : null;
+  const currentRunningOperation = latestProgressResult
+    ? {
+        title: latestProgressResult.title,
+        detail: latestProgressResult.message,
+        startedAt:
+          latestProgressResult.startedAt ??
+          operationStartMapRef.current.get(latestProgressResult.id) ??
+          Date.now(),
+      }
+    : latestActivity
+      ? {
+          title: latestActivity.label,
+          detail: latestActivity.detail,
+          startedAt: latestActivity.startedAt,
+        }
+      : writing || busy || loadingMore
+        ? {
+            title: writing
+              ? "Operación Git en curso…"
+              : loadingMore
+                ? "Cargando historial…"
+                : "Leyendo repositorio…",
+            detail: "Ejecutando comando en segundo plano…",
+            startedAt: busyStartRef.current ?? Date.now(),
+          }
+        : null;
+
+  const [showHeavyOpBanner, setShowHeavyOpBanner] = useState(false);
+  const [heavyOpElapsed, setHeavyOpElapsed] = useState(0);
+  useEffect(() => {
+    if (!currentRunningOperation) {
+      setShowHeavyOpBanner(false);
+      setHeavyOpElapsed(0);
+      return;
+    }
+    const startedAt = currentRunningOperation.startedAt;
+    const elapsedNow = Date.now() - startedAt;
+    const delay = Math.max(0, 400 - elapsedNow);
+    const showTimer = window.setTimeout(() => {
+      setShowHeavyOpBanner(true);
+      setHeavyOpElapsed(
+        Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      );
+    }, delay);
+    const tickTimer = window.setInterval(() => {
+      setHeavyOpElapsed(
+        Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+      );
+    }, 1000);
+    return () => {
+      window.clearTimeout(showTimer);
+      window.clearInterval(tickTimer);
+    };
+  }, [currentRunningOperation?.title, currentRunningOperation?.startedAt]);
 
   useEffect(() => {
     const receive = (event: Event) => {
@@ -1288,6 +1478,9 @@ function App() {
     setBusy(true);
     setError("");
     setNotice("");
+    setUninitializedFolderPath("");
+    let selectedPath = knownPath ?? "";
+    const openActivityId = nextOperationId();
     try {
       const path =
         knownPath ??
@@ -1297,6 +1490,13 @@ function App() {
           title: "Abrir repositorio Git",
         }));
       if (!path) return false;
+      selectedPath = path;
+      emitActivity({
+        id: openActivityId,
+        label: "Abriendo repositorio",
+        detail: path,
+        active: true,
+      });
       if (repo && preferencesRepo === repo.id) {
         try {
           await invoke("save_history_preferences", {
@@ -1447,11 +1647,19 @@ function App() {
       return true;
     } catch (e) {
       if (token === request.current) {
+        const code =
+          typeof e === "object" && e && "code" in e
+            ? String((e as { code?: unknown }).code)
+            : "";
+        if (code === "NOT_WORKTREE" && selectedPath) {
+          setUninitializedFolderPath(selectedPath);
+        }
         setError(errorText(e));
         setPreferencesRepo(preferencesRepo);
       }
       return false;
     } finally {
+      emitActivity({ id: openActivityId, label: "", active: false });
       if (token === request.current) setBusy(false);
     }
   }
@@ -1502,10 +1710,17 @@ function App() {
     if (!repo) return false;
     const targetId = repo.id;
     const token = ++request.current;
+    const refreshActivityId = !silent ? nextOperationId() : "";
     if (!silent) {
       setBusy(true);
       setError("");
       setNotice("");
+      emitActivity({
+        id: refreshActivityId,
+        label: "Actualizando repositorio",
+        detail: "Releyendo historial, ramas y estado local…",
+        active: true,
+      });
     }
     try {
       let effectiveScope = nextScope;
@@ -1566,6 +1781,9 @@ function App() {
       if (!silent && token === request.current) setError(errorText(e));
       return false;
     } finally {
+      if (refreshActivityId) {
+        emitActivity({ id: refreshActivityId, label: "", active: false });
+      }
       if (!silent && token === request.current) setBusy(false);
     }
   }
@@ -1608,11 +1826,64 @@ function App() {
       unlisten?.();
     };
   }, []);
+  const openRepositoryPathRef = useRef(openRepositoryPath);
+  openRepositoryPathRef.current = openRepositoryPath;
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const fn = await getCurrentWebview().onDragDropEvent((event) => {
+          if (disposed) return;
+          if (event.payload.type === "enter") {
+            setDragHovering(true);
+          } else if (event.payload.type === "leave") {
+            setDragHovering(false);
+          } else if (event.payload.type === "drop") {
+            setDragHovering(false);
+            const firstPath = event.payload.paths[0];
+            if (firstPath) {
+              void openRepositoryPathRef.current(firstPath);
+            }
+          }
+        });
+        if (disposed) fn();
+        else unlisten = fn;
+      } catch {
+        // Ignora en entornos sin ventana webview nativa (ej. pruebas unitarias).
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   useEffect(() => {
     if (view === "history" && activeTabId && isTauri()) {
       void refreshWip(activeTabId);
     }
   }, [view, activeTabId]);
+  useEffect(() => {
+    if (repo || !isTauri()) return;
+    let cancelled = false;
+    void invoke<RepositoryLibrary>("read_repository_library")
+      .then((library) => {
+        if (cancelled) return;
+        const sorted = [...(library.repositories ?? [])].sort((a, b) => {
+          if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+          return (b.lastOpened ?? 0) - (a.lastOpened ?? 0);
+        });
+        setWelcomeRepos(sorted.slice(0, 6));
+      })
+      .catch(() => {
+        if (!cancelled) setWelcomeRepos([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [repo?.id, welcomeRefreshTick]);
   useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => {
@@ -1629,8 +1900,15 @@ function App() {
     if (!repo || repo.page.nextOffset === null) return;
     const targetId = repo.id;
     const token = request.current;
+    const moreActivityId = nextOperationId();
     setLoadingMore(true);
     setError("");
+    emitActivity({
+      id: moreActivityId,
+      label: "Cargando historial",
+      detail: "Obteniendo más commits…",
+      active: true,
+    });
     try {
       const page = await invoke<HistoryPage>("read_history", {
         id: targetId,
@@ -1658,6 +1936,7 @@ function App() {
     } catch (e) {
       if (token === request.current) setError(errorText(e));
     } finally {
+      emitActivity({ id: moreActivityId, label: "", active: false });
       setLoadingMore(false);
     }
   }
@@ -2264,6 +2543,18 @@ function App() {
         onSelect: () => void choose(),
       },
       {
+        id: "init-existing",
+        category: "Aplicación",
+        label: "Inicializar carpeta existente como repositorio Git…",
+        keywords: ["init", "nuevo", "carpeta", "inicializar"],
+        disabled: busy || loadingMore || writing,
+        onSelect: () => {
+          setCreationExistingPath("");
+          setCreationInitialKind("existing");
+          setCreation("initialize");
+        },
+      },
+      {
         id: "new-tab-repo",
         category: "Pestañas",
         label: "Abrir repositorio en nueva pestaña…",
@@ -2316,6 +2607,14 @@ function App() {
         label: "Git LFS y Submódulos…",
         disabled: !repo || writing,
         onSelect: () => setLfsSubmodulesOpen(true),
+      },
+      {
+        id: "move-repo-path",
+        category: "Repositorio",
+        label: "Mover carpeta o archivo en el repositorio…",
+        keywords: ["renombrar", "carpeta", "archivo", "git mv", "mover"],
+        disabled: !repo?.trusted || writing,
+        onSelect: () => setMovePathOpen(true),
       },
       {
         id: "undo-op",
@@ -2499,6 +2798,7 @@ function App() {
     <main
       ref={mainShellRef}
       className="app-shell workspace-shell"
+      data-empty={!repo}
       data-history={view === "history"}
       data-inspector={inspectorOpen}
       style={{ "--inspector-size": `${inspectorSize}%` } as React.CSSProperties}
@@ -2534,7 +2834,37 @@ function App() {
             }}
             currentPath={repo?.path}
             onOpen={choose}
-            onClose={() => setLibraryOpen(false)}
+            onInitializeExisting={() => {
+              setCreationExistingPath("");
+              setCreationInitialKind("existing");
+              setCreation("initialize");
+            }}
+            onMoved={async (oldPath, newPath) => {
+              const currentTabs = tabsRef.current;
+              const movedTab = currentTabs.find(
+                (item) => item.snapshot.path === oldPath,
+              );
+              if (movedTab) {
+                const wasActive =
+                  movedTab.snapshot.id === activeTabIdRef.current;
+                const remaining = currentTabs.filter(
+                  (item) => item.snapshot.path !== oldPath,
+                );
+                tabsTouchedRef.current = true;
+                tabsRef.current = remaining;
+                const nextActiveId = wasActive ? null : activeTabIdRef.current;
+                activeTabIdRef.current = nextActiveId;
+                setTabs(remaining);
+                setActiveTabId(nextActiveId);
+                if (wasActive) applyTabUi(null);
+                persistTabState(remaining, nextActiveId);
+                await choose(newPath);
+              }
+            }}
+            onClose={() => {
+              setLibraryOpen(false);
+              setWelcomeRefreshTick((v) => v + 1);
+            }}
             onForgot={(path) => {
               if (path === repo?.path) setPreferencesRepo(null);
             }}
@@ -2548,8 +2878,10 @@ function App() {
             theme={theme}
             graphPalette={graphPalette}
             graphStyle={graphStyle}
+            notificationDuration={notificationDuration}
             onChange={changeAppearance}
             onChangeGraphStyle={changeGraphStyle}
+            onChangeNotificationDuration={changeNotificationDuration}
             onClose={() => setAppearanceOpen(false)}
           />
         )}
@@ -2595,9 +2927,15 @@ function App() {
         )}
         {creation && (
           <InitializeDialog
-            key={`creation:${creation}`}
+            key={`creation:${creation}:${creationInitialKind}:${creationExistingPath}`}
             mode={creation}
-            onClose={() => setCreation(null)}
+            initialKind={creationInitialKind}
+            initialExistingPath={creationExistingPath}
+            onClose={() => {
+              setCreation(null);
+              setCreationExistingPath("");
+              setCreationInitialKind("new");
+            }}
             onLock={setWriting}
             onOpen={choose}
           />
@@ -2621,6 +2959,28 @@ function App() {
             onClose={() => setStashOpen(false)}
             onLock={setWriting}
             onUpdated={refresh}
+            onGoChanges={() => {
+              setStashOpen(false);
+              setView("changes");
+            }}
+            onGoBranches={() => {
+              setStashOpen(false);
+              setView("branches");
+            }}
+          />
+        )}
+        {repo && movePathOpen && (
+          <MovePathDialog
+            key={`move-path:${repo.id}`}
+            repoId={repo.id}
+            initialSource=""
+            onClose={() => setMovePathOpen(false)}
+            onLock={setWriting}
+            onMoved={async (outcome) => {
+              setNotice(outcome.message);
+              setChangesRevision((value) => value + 1);
+              await refreshWip(repo.id);
+            }}
           />
         )}
         {repo && worktreeOpen && (
@@ -2814,6 +3174,7 @@ function App() {
               const found = branches.find((r) => r.name === branchRef);
               if (found) jump(found.hash);
             }}
+            onBranchCreated={refresh}
             onClose={() => setPrDialogOpen(false)}
           />
         )}
@@ -2850,6 +3211,9 @@ function App() {
           }}
           onLibrary={() => setLibraryOpen(true)}
           onAppearance={() => setAppearanceOpen(true)}
+          onEnvironment={() => setEnvDialogOpen(true)}
+          onActivity={() => setActivityOpen(true)}
+          onShortcuts={() => setShortcutsOpen(true)}
           onCommandPalette={() => setPaletteOpen(true)}
           onQuickGuide={() => setQuickGuideOpen(true)}
           simpleMode={simpleMode}
@@ -2893,6 +3257,38 @@ function App() {
           </nav>
         )}
         <div className="global-notices" aria-label="Avisos del repositorio">
+          {showHeavyOpBanner && currentRunningOperation && (
+            <div
+              className="banner notice heavy-op-banner"
+              role="status"
+              aria-live="polite"
+            >
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <div className="heavy-op-body">
+                <div className="heavy-op-header">
+                  <strong>{currentRunningOperation.title}</strong>
+                  {heavyOpElapsed >= 1 && (
+                    <span className="operation-elapsed">
+                      {formatElapsed(heavyOpElapsed)}
+                    </span>
+                  )}
+                </div>
+                {currentRunningOperation.detail && (
+                  <p className="heavy-op-detail">
+                    {currentRunningOperation.detail}
+                  </p>
+                )}
+                {heavyOpElapsed >= 5 && (
+                  <p className="heavy-op-slow">
+                    Comando pesado o de red en ejecución — espera a que termine…
+                  </p>
+                )}
+                <div className="heavy-op-progress-bar" aria-hidden="true">
+                  <span className="heavy-op-progress-fill" />
+                </div>
+              </div>
+            </div>
+          )}
           {envStatus && !envStatus.gitAvailable && !envDialogOpen && (
             <div className="banner warning env-missing-banner" role="status">
               <span>
@@ -2908,96 +3304,99 @@ function App() {
               </button>
             </div>
           )}
-          {operationResults.length > 0 && (
-            <section
-              className="operation-results"
-              aria-label="Resultados de operaciones"
-              tabIndex={0}
-            >
-              {operationResults.map((result) => (
-                <OperationNotice
-                  key={result.id}
-                  result={result}
-                  onClose={() =>
-                    setOperationResults((current) =>
-                      current.filter((item) => item.id !== result.id),
-                    )
-                  }
-                />
-              ))}
-            </section>
-          )}
           {error && (
             <div className="banner error" role="alert">
               <ExclamationTriangleIcon />
               <span>{error}</span>
-              <button onClick={() => setError("")} aria-label="Cerrar error">
-                ×
-              </button>
-            </div>
-          )}
-          {notice && (
-            <div className="banner notice" role="status">
-              {notice}
-              <button onClick={() => setNotice("")} aria-label="Cerrar aviso">
+              {uninitializedFolderPath && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    const target = uninitializedFolderPath;
+                    setError("");
+                    setUninitializedFolderPath("");
+                    setCreationExistingPath(target);
+                    setCreationInitialKind("existing");
+                    setCreation("initialize");
+                  }}
+                >
+                  Inicializar repositorio aquí…
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setError("");
+                  setUninitializedFolderPath("");
+                }}
+                aria-label="Cerrar error"
+              >
                 ×
               </button>
             </div>
           )}
         </div>
       </div>
-      <Sidebar
-        repo={repo}
-        tabs={tabs}
-        view={view}
-        lastSyncView={lastSyncView}
-        syncing={syncing}
-        commitsCount={commits.length}
-        wip={wip}
-        branches={branches}
-        remotes={remotes}
-        tags={tags}
-        worktrees={worktrees}
-        busy={busy}
-        loadingMore={loadingMore}
-        writing={writing}
-        undoBusy={undoBusy}
-        undoState={undoState}
-        simpleMode={simpleMode}
-        onToggleSimpleMode={toggleSimpleMode}
-        onOpenLibrary={() => setLibraryOpen(true)}
-        onCreateRepo={(mode) => setCreation(mode)}
-        onSelectView={setView}
-        onGoSync={goSync}
-        onOpenRestore={() => setRestoreOpen(true)}
-        onOpenTagTarget={(hash) => setTagTarget(hash)}
-        onOpenTagPublication={() => setTagPublication(null)}
-        onOpenReplay={() => setReplay(null)}
-        onOpenWorktrees={() => setWorktreeOpen(true)}
-        onOpenActivity={() => setActivityOpen(true)}
-        onOpenAppearance={() => setAppearanceOpen(true)}
-        onOpenSnapshots={() => setSnapshotsOpen(true)}
-        onOpenLfsSubmodules={() => setLfsSubmodulesOpen(true)}
-        onOpenPullRequests={() => setPrDialogOpen(true)}
-        prCount={activePullRequests.length}
-        onOpenUndo={(direction) => void openUndoPreview(direction)}
-        onOpenEnvironment={() => setEnvDialogOpen(true)}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        onOpenQuickGuide={() => setQuickGuideOpen(true)}
-        onJumpToHash={jump}
-        onOpenRefContextMenu={openRefContextMenu}
-        onOpenRepositoryPath={(path) => void openRepositoryPath(path)}
-        onOpenWorktreeContextMenu={openWorktreeContextMenu}
-      />
+      {repo && (
+        <Sidebar
+          repo={repo}
+          tabs={tabs}
+          view={view}
+          lastSyncView={lastSyncView}
+          syncing={syncing}
+          commitsCount={commits.length}
+          wip={wip}
+          branches={branches}
+          remotes={remotes}
+          tags={tags}
+          worktrees={worktrees}
+          busy={busy}
+          loadingMore={loadingMore}
+          writing={writing}
+          undoBusy={undoBusy}
+          undoState={undoState}
+          simpleMode={simpleMode}
+          onToggleSimpleMode={toggleSimpleMode}
+          onOpenLibrary={() => setLibraryOpen(true)}
+          onCreateRepo={(mode) => {
+            setCreationExistingPath("");
+            setCreationInitialKind("new");
+            setCreation(mode);
+          }}
+          onSelectView={setView}
+          onGoSync={goSync}
+          onOpenRestore={() => setRestoreOpen(true)}
+          onOpenTagTarget={(hash) => setTagTarget(hash)}
+          onOpenTagPublication={() => setTagPublication(null)}
+          onOpenReplay={() => setReplay(null)}
+          onOpenWorktrees={() => setWorktreeOpen(true)}
+          onOpenActivity={() => setActivityOpen(true)}
+          onOpenAppearance={() => setAppearanceOpen(true)}
+          onOpenSnapshots={() => setSnapshotsOpen(true)}
+          onOpenLfsSubmodules={() => setLfsSubmodulesOpen(true)}
+          onOpenPullRequests={() => setPrDialogOpen(true)}
+          prCount={activePullRequests.length}
+          onOpenUndo={(direction) => void openUndoPreview(direction)}
+          onOpenEnvironment={() => setEnvDialogOpen(true)}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+          onOpenQuickGuide={() => setQuickGuideOpen(true)}
+          onJumpToHash={jump}
+          onOpenRefContextMenu={openRefContextMenu}
+          onOpenRepositoryPath={(path) => void openRepositoryPath(path)}
+          onOpenWorktreeContextMenu={openWorktreeContextMenu}
+        />
+      )}
       {repo && (
         <ChangesPanel
           key={repo.id}
           refreshKey={changesRevision}
           active={view === "changes"}
           repoId={repo.id}
+          autoHideMs={notificationDurationMs(notificationDuration)}
           onLock={setWriting}
           onCommitted={refresh}
           onBranches={() => setView("branches")}
+          onOpenStash={() => setStashOpen(true)}
           onTrustChange={(allowed) => updateRepoTrust(repo.id, allowed)}
           onFileHistory={(targetPath) =>
             setFileHistoryTarget({
@@ -3019,8 +3418,10 @@ function App() {
             key={`remotes-${repo.id}`}
             active={view === "remotes"}
             repoId={repo.id}
+            pendingChangesCount={wip?.trusted ? wip.total : 0}
             onLock={setWriting}
             onUpdated={refresh}
+            onPull={() => goSync("pull")}
           />
           <PushPanel
             key={`push-${repo.id}`}
@@ -3038,6 +3439,8 @@ function App() {
             onLock={setWriting}
             onUpdated={refresh}
             onBranches={() => setView("branches")}
+            onChanges={() => setView("changes")}
+            onStash={() => setStashOpen(true)}
           />
           <BranchesPanel
             key={`branches-${repo.id}`}
@@ -3057,9 +3460,9 @@ function App() {
         aria-label="Historial del repositorio"
         style={{ "--refs-col-width": `${refsWidth}px` } as React.CSSProperties}
       >
-        <div className="history-toolbar">
-          <h1 className="sr-only">Historial</h1>
-          {repo && (
+        <h1 className="sr-only">Historial</h1>
+        {repo && (
+          <div className="history-toolbar">
             <div className="history-navigation">
               <label className="sr-only" htmlFor="history-scope">
                 Mostrar
@@ -3108,147 +3511,146 @@ function App() {
                 </span>
               )}
             </div>
-          )}
-          <div className="searchbar history-search-inline">
-            <MagnifyingGlassIcon />
-            <label className="sr-only" htmlFor="history-search">
-              Buscar en commits cargados
-            </label>
-            <input
-              ref={searchInput}
-              id="history-search"
-              maxLength={500}
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                scroll.current?.scrollTo({ top: 0 });
-              }}
-              placeholder="Buscar mensaje, autor o hash…"
-              disabled={!repo}
-            />
-            {query && (
-              <button
-                aria-label="Limpiar búsqueda"
-                onClick={() => setQuery("")}
-              >
-                ×
-              </button>
-            )}
-            <span role="status" aria-live="polite" aria-atomic="true">
-              {filtering
-                ? "Filtrando…"
-                : query
-                  ? `${visible.length} coincidencias`
-                  : `${commits.length} cargados`}
-            </span>
-          </div>
-          {!simpleMode && (
-            <>
-              <button
-                type="button"
-                className="button history-deep-search-btn"
-                disabled={!repo || writing}
-                onClick={() => setSearchDialogMode("history")}
-                title="Buscar en todo el historial y en código fuente (⌘⇧F)"
-              >
-                Búsqueda avanzada…
-              </button>
-              {repo && (
+            <div className="searchbar history-search-inline">
+              <MagnifyingGlassIcon />
+              <label className="sr-only" htmlFor="history-search">
+                Buscar en commits cargados
+              </label>
+              <input
+                ref={searchInput}
+                id="history-search"
+                maxLength={500}
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  scroll.current?.scrollTo({ top: 0 });
+                }}
+                placeholder="Buscar mensaje, autor o hash…"
+                disabled={!repo}
+              />
+              {query && (
                 <button
-                  type="button"
-                  className="button history-pr-btn"
-                  disabled={writing}
-                  onClick={() => setPrDialogOpen(true)}
-                  title="Consultar Pull Requests / Merge Requests bajo demanda"
+                  aria-label="Limpiar búsqueda"
+                  onClick={() => setQuery("")}
                 >
-                  {activePullRequests.length > 0
-                    ? `PR / MR (${activePullRequests.length})`
-                    : "PR / MR"}
+                  ×
                 </button>
               )}
-            </>
-          )}
-          <div className="history-controls">
-            {!simpleMode && (
-              <details className="history-options">
-                <summary>Vista</summary>
-                <div className="history-options-body">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showAuthor}
-                      onChange={(e) => setShowAuthor(e.target.checked)}
-                    />
-                    Autor
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showDate}
-                      onChange={(e) => setShowDate(e.target.checked)}
-                    />
-                    Fecha
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showHash}
-                      onChange={(e) => setShowHash(e.target.checked)}
-                    />
-                    Hash del commit
-                  </label>
-                  <label>
-                    Ancho de autor · {authorWidth} px
-                    <input
-                      aria-label="Ancho de autor"
-                      type="range"
-                      min="120"
-                      max="240"
-                      step="10"
-                      disabled={!showAuthor}
-                      value={authorWidth}
-                      onChange={(e) => setAuthorWidth(Number(e.target.value))}
-                    />
-                  </label>
-                  {isTributary && (
+              <span role="status" aria-live="polite" aria-atomic="true">
+                {filtering
+                  ? "Filtrando…"
+                  : query
+                    ? `${visible.length} coincidencias`
+                    : `${commits.length} cargados`}
+              </span>
+              {!simpleMode && (
+                <button
+                  type="button"
+                  className="history-search-advanced-btn"
+                  aria-label="Búsqueda avanzada"
+                  disabled={writing}
+                  onClick={() => setSearchDialogMode("history")}
+                  title="Buscar en todo el historial y en código fuente (⌘⇧F)"
+                >
+                  ⌘⇧F
+                </button>
+              )}
+            </div>
+            {!simpleMode && activePullRequests.length > 0 && (
+              <button
+                type="button"
+                className="button history-pr-btn"
+                disabled={writing}
+                onClick={() => setPrDialogOpen(true)}
+                title="Consultar Pull Requests / Merge Requests bajo demanda"
+              >
+                {`PR / MR (${activePullRequests.length})`}
+              </button>
+            )}
+            <div className="history-controls">
+              {!simpleMode && (
+                <details className="history-options">
+                  <summary>Vista</summary>
+                  <div className="history-options-body">
                     <label>
-                      Ancho de Rama / Tag · {refsWidth} px
                       <input
-                        aria-label="Ancho de Rama / Tag"
+                        type="checkbox"
+                        checked={showAuthor}
+                        onChange={(e) => setShowAuthor(e.target.checked)}
+                      />
+                      Autor
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={showDate}
+                        onChange={(e) => setShowDate(e.target.checked)}
+                      />
+                      Fecha
+                    </label>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={showHash}
+                        onChange={(e) => setShowHash(e.target.checked)}
+                      />
+                      Hash del commit
+                    </label>
+                    <label>
+                      Ancho de autor · {authorWidth} px
+                      <input
+                        aria-label="Ancho de autor"
                         type="range"
-                        min={MIN_REFS_COL_WIDTH}
-                        max={MAX_REFS_COL_WIDTH}
-                        step="8"
-                        value={refsWidth}
-                        onChange={(e) => setRefsWidth(Number(e.target.value))}
+                        min="120"
+                        max="240"
+                        step="10"
+                        disabled={!showAuthor}
+                        value={authorWidth}
+                        onChange={(e) => setAuthorWidth(Number(e.target.value))}
                       />
                     </label>
-                  )}
-                  <label>
-                    Ancho del inspector · {inspectorSize} %
-                    <input
-                      aria-label="Ancho del inspector"
-                      type="range"
-                      min="30"
-                      max="60"
-                      step="2"
-                      value={inspectorSize}
-                      onChange={(e) => setInspectorSize(Number(e.target.value))}
-                    />
-                  </label>
-                </div>
-              </details>
-            )}
-            <button
-              className="button"
-              aria-expanded={inspectorOpen}
-              aria-controls="commit-inspector"
-              onClick={() => setInspectorOpen(!inspectorOpen)}
-            >
-              {inspectorOpen ? "Ocultar detalle" : "Mostrar detalle"}
-            </button>
+                    {isTributary && (
+                      <label>
+                        Ancho de Rama / Tag · {refsWidth} px
+                        <input
+                          aria-label="Ancho de Rama / Tag"
+                          type="range"
+                          min={MIN_REFS_COL_WIDTH}
+                          max={MAX_REFS_COL_WIDTH}
+                          step="8"
+                          value={refsWidth}
+                          onChange={(e) => setRefsWidth(Number(e.target.value))}
+                        />
+                      </label>
+                    )}
+                    <label>
+                      Ancho del inspector · {inspectorSize} %
+                      <input
+                        aria-label="Ancho del inspector"
+                        type="range"
+                        min="30"
+                        max="60"
+                        step="2"
+                        value={inspectorSize}
+                        onChange={(e) =>
+                          setInspectorSize(Number(e.target.value))
+                        }
+                      />
+                    </label>
+                  </div>
+                </details>
+              )}
+              <button
+                className="button"
+                aria-expanded={inspectorOpen}
+                aria-controls="commit-inspector"
+                onClick={() => setInspectorOpen(!inspectorOpen)}
+              >
+                {inspectorOpen ? "Ocultar detalle" : "Mostrar detalle"}
+              </button>
+            </div>
           </div>
-        </div>
+        )}
         {repo?.head && !repo.branch && (
           <div className="banner warning">
             HEAD separado: estás inspeccionando un commit sin una rama activa.
@@ -3359,7 +3761,7 @@ function App() {
               ))}
             </div>
           ) : !repo ? (
-            <div className="empty-state">
+            <div className="empty-state welcome-screen">
               <span className="empty-icon">
                 <img
                   src="/ravengit.svg"
@@ -3388,26 +3790,91 @@ function App() {
                   type="button"
                   className="button"
                   disabled={busy}
-                  onClick={() => setCreation("clone")}
+                  onClick={() => {
+                    setCreationExistingPath("");
+                    setCreationInitialKind("new");
+                    setCreation("clone");
+                  }}
                 >
+                  <DownloadIcon
+                    aria-hidden="true"
+                    className="welcome-action-icon tone-forge"
+                  />
                   Clonar URL…
                 </button>
                 <button
                   type="button"
                   className="button"
                   disabled={busy}
-                  onClick={() => setCreation("initialize")}
+                  onClick={() => {
+                    setCreationExistingPath("");
+                    setCreationInitialKind("new");
+                    setCreation("initialize");
+                  }}
                 >
+                  <PlusCircledIcon
+                    aria-hidden="true"
+                    className="welcome-action-icon tone-green"
+                  />
                   Crear nuevo…
                 </button>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => setQuickGuideOpen(true)}
-                >
-                  Guía rápida
-                </button>
               </div>
+              <div className="welcome-drop-hint">
+                <UploadIcon className="tone-git" aria-hidden="true" />
+                <span>
+                  Arrastra aquí una carpeta para abrir o inicializar un
+                  repositorio Git
+                </span>
+              </div>
+              {welcomeRepos.length > 0 && (
+                <section
+                  className="welcome-recents"
+                  aria-label="Repositorios recientes y fijados"
+                >
+                  <div className="welcome-recents-header">
+                    <span>REPOSITORIOS RECIENTES Y FIJADOS</span>
+                    <button
+                      type="button"
+                      className="welcome-recents-all"
+                      disabled={busy}
+                      onClick={() => setLibraryOpen(true)}
+                    >
+                      Ver biblioteca completa…
+                    </button>
+                  </div>
+                  <div className="welcome-repo-list">
+                    {welcomeRepos.map((item) => {
+                      const when = formatRelativeOpened(item.lastOpened);
+                      return (
+                        <button
+                          key={item.path}
+                          type="button"
+                          className="welcome-repo-row"
+                          disabled={busy}
+                          onClick={() => void openRepositoryPath(item.path)}
+                          title={item.path}
+                        >
+                          <span
+                            className={`welcome-repo-pin${item.pinned ? " pinned" : ""}`}
+                            aria-hidden="true"
+                          >
+                            {item.pinned ? <StarFilledIcon /> : <StarIcon />}
+                          </span>
+                          <span className="welcome-repo-meta">
+                            <strong>{item.name}</strong>
+                            <span className="welcome-repo-path">
+                              {item.path}
+                            </span>
+                          </span>
+                          {when && (
+                            <span className="welcome-repo-time">{when}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
               <span className="empty-note">
                 Sin cuentas. Sin conexión. Datos reales de Git.
               </span>
@@ -3597,48 +4064,83 @@ function App() {
           </div>
         )}
       </section>
-      <CommitInspector
-        repo={repo}
-        view={view}
-        inspectorOpen={inspectorOpen}
-        inspectorSize={inspectorSize}
-        draggingSplit={draggingSplit}
-        active={active}
-        commits={commits}
-        writing={writing}
-        parentIndex={parentIndex}
-        commitFiles={commitFiles}
-        filesBusy={filesBusy}
-        selectedFile={selectedFile}
-        commitIgnoreWhitespace={commitIgnoreWhitespace}
-        commitContextLines={commitContextLines}
-        diff={diff}
-        diffBusy={diffBusy}
-        diffError={diffError}
-        commitImageDiff={commitImageDiff}
-        preferTextForImage={preferTextForImage}
-        simpleMode={simpleMode}
-        onStartResize={startInspectorResize}
-        onChangeInspectorSize={setInspectorSize}
-        onCopyText={copyText}
-        onJump={jump}
-        onTagCommit={(hash) => setTagTarget(hash)}
-        onReplayCommit={(kind, commit) => setReplay({ kind, commit })}
-        onSelectFile={setSelectedFile}
-        onOpenFileHistory={(path, revision) =>
-          setFileHistoryTarget({ path, revision })
-        }
-        onOpenBlame={(path, revision) => setBlameTarget({ path, revision })}
-        onChangeParentIndex={setParentIndex}
-        onPreferTextForImage={setPreferTextForImage}
-        onIgnoreWhitespaceChange={setCommitIgnoreWhitespace}
-        onContextLinesChange={setCommitContextLines}
-      />
+      {repo && (
+        <CommitInspector
+          repo={repo}
+          view={view}
+          inspectorOpen={inspectorOpen}
+          inspectorSize={inspectorSize}
+          draggingSplit={draggingSplit}
+          active={active}
+          commits={commits}
+          writing={writing}
+          parentIndex={parentIndex}
+          commitFiles={commitFiles}
+          filesBusy={filesBusy}
+          selectedFile={selectedFile}
+          commitIgnoreWhitespace={commitIgnoreWhitespace}
+          commitContextLines={commitContextLines}
+          diff={diff}
+          diffBusy={diffBusy}
+          diffError={diffError}
+          commitImageDiff={commitImageDiff}
+          preferTextForImage={preferTextForImage}
+          simpleMode={simpleMode}
+          onStartResize={startInspectorResize}
+          onChangeInspectorSize={setInspectorSize}
+          onCopyText={copyText}
+          onJump={jump}
+          onTagCommit={(hash) => setTagTarget(hash)}
+          onReplayCommit={(kind, commit) => setReplay({ kind, commit })}
+          onSelectFile={setSelectedFile}
+          onOpenFileHistory={(path, revision) =>
+            setFileHistoryTarget({ path, revision })
+          }
+          onOpenBlame={(path, revision) => setBlameTarget({ path, revision })}
+          onChangeParentIndex={setParentIndex}
+          onPreferTextForImage={setPreferTextForImage}
+          onIgnoreWhitespaceChange={setCommitIgnoreWhitespace}
+          onContextLinesChange={setCommitContextLines}
+        />
+      )}
+      {(operationResults.length > 0 || notice) && (
+        <div className="toast-stack" aria-label="Notificaciones">
+          {notice && (
+            <AutoHideBanner
+              message={notice}
+              autoHideMs={notificationDurationMs(notificationDuration)}
+              onClose={() => setNotice("")}
+              closeLabel="Cerrar aviso"
+            />
+          )}
+          {operationResults.length > 0 && (
+            <section
+              className="operation-results"
+              aria-label="Resultados de operaciones"
+              tabIndex={0}
+            >
+              {operationResults.map((result) => (
+                <OperationNotice
+                  key={result.id}
+                  result={result}
+                  autoHideMs={notificationDurationMs(notificationDuration)}
+                  onClose={() =>
+                    setOperationResults((current) =>
+                      current.filter((item) => item.id !== result.id),
+                    )
+                  }
+                />
+              ))}
+            </section>
+          )}
+        </div>
+      )}
       <StatusBar
         repo={repo}
         busy={busy}
         loadingMore={loadingMore}
         writing={writing}
+        activeOperation={currentRunningOperation}
         preferencesRepo={preferencesRepo}
         preferenceSave={preferenceSave}
         simpleMode={simpleMode}
@@ -3646,6 +4148,16 @@ function App() {
         onAuthorizeRepo={(repoId) => setTrustPromptRepoId(repoId)}
         onRetrySavePreferences={() => setSaveAttempt((value) => value + 1)}
       />
+      {dragHovering && (
+        <div className="drop-overlay" role="status" aria-live="polite">
+          <div className="drop-overlay-card">
+            <OpenInNewWindowIcon aria-hidden="true" />
+            <span>
+              Suelta una carpeta para abrir o inicializar el repositorio
+            </span>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

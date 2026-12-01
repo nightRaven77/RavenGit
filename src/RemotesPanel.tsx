@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import SshAccounts from "./SshAccountsPanel";
 import { withSshHost } from "./sshAccounts";
 import type { RemoteInfo, RemotesState, RemoteOperationResult } from "./types";
@@ -8,8 +10,10 @@ import { emitOperation, nextOperationId } from "./operations";
 type Props = {
   active: boolean;
   repoId: string;
+  pendingChangesCount?: number;
   onLock: (value: boolean) => void;
   onUpdated: () => Promise<boolean>;
+  onPull?: () => void;
 };
 type Draft = {
   kind: "add" | "update";
@@ -23,8 +27,10 @@ const message = (e: unknown) =>
 export default function RemotesPanel({
   active,
   repoId,
+  pendingChangesCount = 0,
   onLock,
   onUpdated,
+  onPull,
 }: Props) {
   const [state, setState] = useState<RemotesState | null>(null);
   const [selected, setSelected] = useState("");
@@ -36,6 +42,7 @@ export default function RemotesPanel({
   const [confirm, setConfirm] = useState<"fetch" | "remove" | "save" | null>(
     null,
   );
+  const [includeTagsOnFetch, setIncludeTagsOnFetch] = useState(false);
   const [fetched, setFetched] = useState<
     Record<string, { url: string; time: number }>
   >({});
@@ -238,14 +245,22 @@ export default function RemotesPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <p className="banner" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </p>
+            </DialogBanner>
           )}
           {notice && (
-            <p className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </p>
+            </DialogBanner>
           )}
           {loading && <p role="status">Leyendo configuración local…</p>}
           {state && !state.trusted && (
@@ -354,10 +369,10 @@ export default function RemotesPanel({
                 la configuración local; no contacta con el servidor.
               </p>
               {stale && (
-                <p role="alert">
+                <DialogBanner variant="error">
                   La configuración cambió. Cierra y vuelve a abrir el formulario
                   para revisar los valores actuales.
-                </p>
+                </DialogBanner>
               )}
               <div className="remote-actions">
                 <button className="button primary" disabled={!allowed || stale}>
@@ -412,7 +427,9 @@ export default function RemotesPanel({
                 {remote.upstreamBranches.join(", ") || "ninguna"}.
               </p>
               {remote.restriction && (
-                <p className="banner">{remote.restriction}</p>
+                <DialogBanner variant="warning" role="alert">
+                  {remote.restriction}
+                </DialogBanner>
               )}
               <SshAccounts
                 key={repoId}
@@ -468,7 +485,10 @@ export default function RemotesPanel({
                 <button
                   className="button primary"
                   disabled={!allowed || !remote.fetchAllowed || !!draft}
-                  onClick={() => setConfirm("fetch")}
+                  onClick={() => {
+                    setIncludeTagsOnFetch(false);
+                    setConfirm("fetch");
+                  }}
                 >
                   Fetch…
                 </button>
@@ -523,9 +543,30 @@ export default function RemotesPanel({
                   </code>
                   <p>
                     Descargar objetos y actualizar referencias remotas de ramas.
-                    No fusiona, no publica, no descarga etiquetas ni elimina
-                    referencias obsoletas.
+                    No fusiona, no publica ni elimina referencias obsoletas.
                   </p>
+                  {pendingChangesCount > 0 && (
+                    <p className="remote-pending-note" role="status">
+                      Tienes {pendingChangesCount}{" "}
+                      {pendingChangesCount === 1
+                        ? "cambio pendiente"
+                        : "cambios pendientes"}
+                      . Fetch sólo actualiza referencias remotas y no modifica
+                      tus archivos ni tu rama activa.
+                    </p>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeTagsOnFetch}
+                      disabled={busy}
+                      onChange={(event) =>
+                        setIncludeTagsOnFetch(event.target.checked)
+                      }
+                    />{" "}
+                    Descargar también etiquetas remotas nuevas (sin sobrescribir
+                    locales)
+                  </label>
                 </>
               ) : (
                 <p>
@@ -562,6 +603,9 @@ export default function RemotesPanel({
                               token: state!.token,
                               name: remote.name,
                               fetch: true,
+                              ...(includeTagsOnFetch
+                                ? { includeTags: true }
+                                : {}),
                             },
                         confirm === "fetch" ? remote.name : undefined,
                       );
@@ -579,7 +623,24 @@ export default function RemotesPanel({
               </div>
             </section>
           )}
-          {busy && <p role="status">Ejecutando operación Git…</p>}
+          {remote && onPull && (
+            <div className="pull-quick-actions">
+              <button
+                type="button"
+                className="button"
+                disabled={busy || loading}
+                onClick={onPull}
+              >
+                Ir a Pull para revisar e integrar
+              </button>
+            </div>
+          )}
+          {busy && (
+            <p className="inline-busy-status" role="status">
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <span>Ejecutando operación Git en el remoto…</span>
+            </p>
+          )}
         </div>
       </aside>
     </>

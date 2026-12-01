@@ -5,17 +5,31 @@ import { splitDiff } from "./splitDiff";
 import { invoke } from "@tauri-apps/api/core";
 import AmendDialog from "./AmendDialog";
 import ConflictDialog from "./ConflictDialog";
+import ContextMenu, { type ContextMenuItem } from "./ContextMenu";
+import { buildFileTree, type FileTreeNode } from "./fileTree";
+import GitignoreDialog from "./GitignoreDialog";
+import MovePathDialog from "./MovePathDialog";
 import RestoreDialog from "./RestoreDialog";
+import { AutoHideBanner } from "./OperationNotice";
+import { loadCachedAppearance, notificationDurationMs } from "./themes";
 import {
+  ArchiveIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  Cross2Icon,
   ExclamationTriangleIcon,
   FileTextIcon,
   LockClosedIcon,
+  MagnifyingGlassIcon,
   MinusIcon,
   PlusIcon,
   ReloadIcon,
+  ResetIcon,
 } from "@radix-ui/react-icons";
 import type {
+  AssumeUnchangedOutcome,
+  AssumeUnchangedState,
   ChangeArea,
   ChangeEntry,
   ChangesState,
@@ -32,9 +46,11 @@ interface Props {
   refreshKey?: number;
   active: boolean;
   repoId: string;
+  autoHideMs?: number | null;
   onLock: (locked: boolean) => void;
   onCommitted: () => Promise<boolean>;
   onBranches?: () => void;
+  onOpenStash?: () => void;
   onTrustChange?: (trusted: boolean) => void;
   onFileHistory?: (path: string) => void;
   onFileBlame?: (path: string) => void;
@@ -55,24 +71,78 @@ function entriesIn(entries: ChangeEntry[], area: ChangeArea) {
       : e.untracked || e.worktreeStatus !== " ",
   );
 }
+const CHANGES_VIEW_MODE_KEY = "ravengit:changes-view-mode";
+function loadChangesViewMode(): "list" | "tree" {
+  try {
+    return typeof window !== "undefined" &&
+      window.localStorage?.getItem(CHANGES_VIEW_MODE_KEY) === "tree"
+      ? "tree"
+      : "list";
+  } catch {
+    return "list";
+  }
+}
+function saveChangesViewMode(mode: "list" | "tree") {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage?.setItem(CHANGES_VIEW_MODE_KEY, mode);
+    }
+  } catch {
+    // Ignora almacenamiento restringido en entornos de prueba.
+  }
+}
+type ChangesContextMenu =
+  | {
+      kind: "file";
+      x: number;
+      y: number;
+      entry: ChangeEntry;
+      area: ChangeArea;
+    }
+  | {
+      kind: "folder";
+      x: number;
+      y: number;
+      path: string;
+    };
 export default function ChangesPanel({
   active,
   repoId,
   refreshKey = 0,
+  autoHideMs,
   onLock,
   onCommitted,
   onBranches,
+  onOpenStash,
   onTrustChange,
   onFileHistory,
   onFileBlame,
 }: Props) {
   const [state, setState] = useState<ChangesState | null>(null);
+  const [filterQuery, setFilterQuery] = useState("");
+  const [viewMode, setViewMode] = useState<"list" | "tree">(() =>
+    loadChangesViewMode(),
+  );
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [contextMenu, setContextMenu] = useState<ChangesContextMenu | null>(
+    null,
+  );
   const [amendOpen, setAmendOpen] = useState(false);
   const [conflictPath, setConflictPath] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<{
     path: string;
+    paths?: string[];
     isRedo: boolean;
   } | null>(null);
+  const [gitignoreTarget, setGitignoreTarget] = useState<{
+    path: string;
+    isDir?: boolean;
+  } | null>(null);
+  const [moveTarget, setMoveTarget] = useState<{ source: string } | null>(null);
+  const [assumeUnchanged, setAssumeUnchanged] = useState<string[]>([]);
+  const [assumeLoaded, setAssumeLoaded] = useState(false);
   const [lastRestored, setLastRestored] = useState<string | null>(null);
   const [selected, setSelected] = useState<Selection | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(
@@ -126,9 +196,23 @@ export default function ChangesPanel({
     )
       (error ? failure.current : feedback.current)?.focus();
   }, [writing, active, error, notice]);
-  const staged = entriesIn(state?.entries ?? [], "staged");
-  const unstaged = entriesIn(state?.entries ?? [], "unstaged");
+  const trimmedFilter = filterQuery.trim().toLowerCase();
+  const allStaged = entriesIn(state?.entries ?? [], "staged");
+  const allUnstaged = entriesIn(state?.entries ?? [], "unstaged");
+  const staged = trimmedFilter
+    ? allStaged.filter((entry) =>
+        entry.path.toLowerCase().includes(trimmedFilter),
+      )
+    : allStaged;
+  const unstaged = trimmedFilter
+    ? allUnstaged.filter((entry) =>
+        entry.path.toLowerCase().includes(trimmedFilter),
+      )
+    : allUnstaged;
   const eligibleUnstaged = unstaged.filter(
+    (entry) => !entry.conflict && !entry.submodule,
+  );
+  const eligibleStaged = staged.filter(
     (entry) => !entry.conflict && !entry.submodule,
   );
   const selectedCount = eligibleUnstaged.filter((entry) =>
@@ -163,13 +247,31 @@ export default function ChangesPanel({
       return staged ? { path: staged.path, area: "staged" } : null;
     });
   }
+  async function loadAssumeUnchanged() {
+    try {
+      const next = await invoke<AssumeUnchangedState>("read_assume_unchanged", {
+        id: repoId,
+      });
+      setAssumeUnchanged(next.trusted ? next.paths : []);
+      setAssumeLoaded(true);
+    } catch {
+      // Silencioso en mocks parciales.
+    }
+  }
   async function reload() {
     const token = ++request.current;
     setLoading(true);
     setError("");
     try {
       const next = await invoke<ChangesState>("read_changes", { id: repoId });
-      if (token === request.current) accept(next);
+      if (token === request.current) {
+        accept(next);
+        const inTauri =
+          typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+        if (next.trusted && inTauri) {
+          void loadAssumeUnchanged();
+        }
+      }
     } catch (e) {
       if (token === request.current) {
         setError(message(e));
@@ -181,6 +283,11 @@ export default function ChangesPanel({
   }
   useEffect(() => {
     setSelectedPaths(new Set());
+    setAssumeUnchanged([]);
+    setAssumeLoaded(false);
+    setFilterQuery("");
+    setCollapsedFolders(new Set());
+    setContextMenu(null);
   }, [repoId]);
   useEffect(() => {
     if (selectAll.current)
@@ -410,10 +517,14 @@ export default function ChangesPanel({
       return { hunkIndex, lines: [bodyLineIndex], anchor: bodyLineIndex };
     });
   }
-  async function apply(hunkIndex: number | null, lines?: number[]) {
-    if (!state || !selected || !canWrite) return;
-    const token = state.token,
-      selection = selected;
+  async function apply(
+    hunkIndex: number | null,
+    lines?: number[],
+    targetSelection?: Selection,
+  ) {
+    const selection = targetSelection ?? selected;
+    if (!state || !selection || !canWrite) return;
+    const token = state.token;
     const id = nextOperationId();
     const operation = selection.area === "unstaged" ? "stage" : "unstage";
     const title =
@@ -590,6 +701,432 @@ export default function ChangesPanel({
       },
     );
   }
+  async function unstageAll() {
+    if (!state || !canWrite || !eligibleStaged.length) return;
+    const paths = eligibleStaged.map((entry) => entry.path);
+    bulkOrigin.current = document.activeElement;
+    const token = state.token;
+    const id = nextOperationId();
+    emitOperation({
+      id,
+      repoId,
+      operation: "unstage",
+      status: "progress",
+      title: "Quitando preparados",
+      destination: `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"}`,
+      message: "Actualizando el índice en una sola operación…",
+    });
+    await execute(
+      async () => {
+        const result = await invoke<MutationResult>("unstage_files", {
+          id: repoId,
+          token,
+          paths,
+        });
+        accept(result.changes);
+        const text =
+          result.warning ??
+          `${paths.length} ${paths.length === 1 ? "archivo quitado de preparados" : "archivos quitados de preparados"}.`;
+        setNotice(text);
+        emitOperation({
+          id,
+          repoId,
+          operation: "unstage",
+          status: result.warning ? "warning" : "confirmed",
+          title: "Preparados quitados",
+          destination: `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"}`,
+          message: text,
+          warning: result.warning ?? undefined,
+        });
+      },
+      {
+        id,
+        repoId,
+        operation: "unstage",
+        title: "No se quitaron los preparados",
+        destination: `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"}`,
+      },
+    );
+  }
+  async function toggleAssumeUnchanged(path: string, ignored: boolean) {
+    if (!state || !canWrite) return;
+    const id = nextOperationId();
+    emitOperation({
+      id,
+      repoId,
+      operation: ignored ? "unstage" : "stage",
+      status: "progress",
+      title: ignored
+        ? "Ignorando archivo localmente"
+        : "Restaurando seguimiento",
+      destination: path,
+      message: ignored
+        ? "Aplicando --assume-unchanged en el índice…"
+        : "Quitando --assume-unchanged del índice…",
+    });
+    await execute(
+      async () => {
+        const outcome = await invoke<AssumeUnchangedOutcome>(
+          "set_assume_unchanged",
+          {
+            id: repoId,
+            path,
+            ignored,
+          },
+        );
+        accept(outcome.changes);
+        setAssumeUnchanged(outcome.state.paths);
+        setAssumeLoaded(true);
+        setNotice(outcome.message);
+        emitOperation({
+          id,
+          repoId,
+          operation: ignored ? "unstage" : "stage",
+          status: "confirmed",
+          title: ignored
+            ? "Archivo ignorado localmente"
+            : "Seguimiento restaurado",
+          destination: path,
+          message: outcome.message,
+        });
+      },
+      {
+        id,
+        repoId,
+        operation: ignored ? "unstage" : "stage",
+        title: "No se actualizó el índice",
+        destination: path,
+      },
+    );
+  }
+  async function clearAllAssumeUnchanged() {
+    if (!state || !canWrite) return;
+    const id = nextOperationId();
+    await execute(
+      async () => {
+        const outcome = await invoke<AssumeUnchangedOutcome>(
+          "clear_assume_unchanged",
+          { id: repoId },
+        );
+        accept(outcome.changes);
+        setAssumeUnchanged(outcome.state.paths);
+        setAssumeLoaded(true);
+        setNotice(outcome.message);
+        emitOperation({
+          id,
+          repoId,
+          operation: "stage",
+          status: "confirmed",
+          title: "Seguimiento restaurado",
+          destination: "Índice local",
+          message: outcome.message,
+        });
+      },
+      {
+        id,
+        repoId,
+        operation: "stage",
+        title: "No se restauraron los archivos ignorados",
+        destination: "Índice local",
+      },
+    );
+  }
+  async function openFileExternal(path: string, kind: "editor" | "explorer") {
+    setError("");
+    try {
+      const outcome = await invoke<{ message: string }>(
+        "open_file_in_external",
+        {
+          id: repoId,
+          path,
+          kind,
+        },
+      );
+      setNotice(outcome.message);
+    } catch (e) {
+      setError(message(e));
+    }
+  }
+  async function copyRelativePath(path: string) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(path);
+        setNotice(`Ruta copiada: ${path}`);
+      } else {
+        setNotice(`Ruta: ${path}`);
+      }
+    } catch {
+      setNotice(`Ruta: ${path}`);
+    }
+  }
+  function renderFileRow(
+    e: ChangeEntry,
+    area: ChangeArea,
+    depth = 0,
+    label?: string,
+  ) {
+    const current = selected?.path === e.path && selected.area === area;
+    const eligible = !e.conflict && !e.submodule;
+    const statusCode = e.conflict
+      ? "!"
+      : e.untracked
+        ? "?"
+        : area === "staged"
+          ? e.indexStatus
+          : e.worktreeStatus;
+    const statusClass = e.conflict
+      ? "conflict"
+      : e.untracked
+        ? "untracked"
+        : statusCode === "A"
+          ? "added"
+          : statusCode === "D"
+            ? "deleted"
+            : statusCode === "R" || statusCode === "C"
+              ? "renamed"
+              : "modified";
+    return (
+      <div
+        className={`change-file-row ${current ? "selected" : ""}`}
+        key={`${area}:${e.path}`}
+        style={depth > 0 ? { paddingLeft: `${depth * 14}px` } : undefined}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setContextMenu({
+            kind: "file",
+            x: event.clientX,
+            y: event.clientY,
+            entry: e,
+            area,
+          });
+        }}
+      >
+        {area === "unstaged" && (
+          <input
+            type="checkbox"
+            aria-label={`Seleccionar ${e.path}`}
+            checked={selectedPaths.has(e.path)}
+            disabled={!canWrite || !eligible}
+            onChange={(event) => {
+              const checked = event.currentTarget.checked;
+              setSelectedPaths((paths) => {
+                const next = new Set(paths);
+                if (checked) next.add(e.path);
+                else next.delete(e.path);
+                return next;
+              });
+            }}
+          />
+        )}
+        <button
+          disabled={writing}
+          className="change-file"
+          aria-pressed={current}
+          onClick={() => setSelected({ path: e.path, area })}
+          title={e.path}
+        >
+          <span className={`file-status ${statusClass}`}>{statusCode}</span>
+          <span className="change-path">{label ?? e.path}</span>
+          {e.submodule && <small>submódulo</small>}
+        </button>
+        {eligible && !blocked && (
+          <div className="change-row-actions">
+            {area === "unstaged" ? (
+              <>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="change-row-action"
+                  aria-label="Preparar rápido"
+                  title="Preparar archivo"
+                  disabled={!canWrite}
+                  onClick={() =>
+                    void apply(null, undefined, {
+                      path: e.path,
+                      area: "unstaged",
+                    })
+                  }
+                >
+                  <PlusIcon className="tone-green" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className="change-row-action danger"
+                  aria-label="Deshacer rápido"
+                  title="Deshacer cambios…"
+                  disabled={!canWrite}
+                  onClick={() =>
+                    setRestoreTarget({ path: e.path, isRedo: false })
+                  }
+                >
+                  <ResetIcon className="tone-safety" aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                className="change-row-action"
+                aria-label="Quitar de preparados rápido"
+                title="Quitar de preparados"
+                disabled={!canWrite}
+                onClick={() =>
+                  void apply(null, undefined, { path: e.path, area: "staged" })
+                }
+              >
+                <MinusIcon className="tone-amber" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  }
+  function renderTreeNodes(
+    nodes: FileTreeNode<ChangeEntry>[],
+    area: ChangeArea,
+    depth = 0,
+  ) {
+    return nodes.map((node) => {
+      if (node.kind === "file") {
+        return renderFileRow(node.entry, area, depth, node.name);
+      }
+      const key = `${area}:${node.path}`;
+      const collapsed = collapsedFolders.has(key);
+      return (
+        <div key={key} className="change-tree-branch">
+          <button
+            type="button"
+            className="change-tree-folder"
+            aria-expanded={!collapsed}
+            style={
+              depth > 0 ? { paddingLeft: `${12 + depth * 14}px` } : undefined
+            }
+            onClick={() =>
+              setCollapsedFolders((current) => {
+                const next = new Set(current);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              })
+            }
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setContextMenu({
+                kind: "folder",
+                x: event.clientX,
+                y: event.clientY,
+                path: node.path,
+              });
+            }}
+            title={node.path}
+          >
+            {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
+            <span className="change-tree-folder-name">{node.name}</span>
+          </button>
+          {!collapsed && renderTreeNodes(node.children, area, depth + 1)}
+        </div>
+      );
+    });
+  }
+  function contextMenuItems(menu: ChangesContextMenu): ContextMenuItem[] {
+    if (menu.kind === "folder") {
+      return [
+        {
+          id: "folder-move",
+          label: "Mover carpeta…",
+          disabled: !canWrite || blocked,
+          onSelect: () => setMoveTarget({ source: menu.path }),
+        },
+        {
+          id: "folder-gitignore",
+          label: "Añadir carpeta al .gitignore…",
+          disabled: !canWrite,
+          onSelect: () => setGitignoreTarget({ path: menu.path, isDir: true }),
+        },
+      ];
+    }
+    const { entry: item, area } = menu;
+    const eligible = !item.conflict && !item.submodule;
+    const items: ContextMenuItem[] = [
+      {
+        id: "stage-toggle",
+        label:
+          area === "unstaged" ? "Preparar archivo" : "Quitar de preparados",
+        disabled: !canWrite || !eligible,
+        onSelect: () => void apply(null, undefined, { path: item.path, area }),
+      },
+    ];
+    if (area === "unstaged" && eligible) {
+      items.push({
+        id: "restore",
+        label: "Deshacer cambios…",
+        danger: true,
+        disabled: !canWrite,
+        onSelect: () => setRestoreTarget({ path: item.path, isRedo: false }),
+      });
+    }
+    items.push({
+      id: "gitignore",
+      label: "Añadir a .gitignore…",
+      disabled: !canWrite,
+      onSelect: () => setGitignoreTarget({ path: item.path }),
+    });
+    if (!item.untracked && eligible) {
+      items.push({
+        id: "assume-unchanged",
+        label: "Ignorar localmente (assume-unchanged)",
+        disabled: !canWrite,
+        onSelect: () => void toggleAssumeUnchanged(item.path, true),
+      });
+    }
+    if (eligible) {
+      items.push({
+        id: "move-path",
+        label: "Mover o renombrar…",
+        disabled: !canWrite,
+        onSelect: () => setMoveTarget({ source: item.path }),
+      });
+    }
+    items.push(
+      {
+        id: "open-editor",
+        label: "Abrir en editor",
+        separatorBefore: true,
+        onSelect: () => void openFileExternal(item.path, "editor"),
+      },
+      {
+        id: "show-explorer",
+        label: "Mostrar en explorador",
+        onSelect: () => void openFileExternal(item.path, "explorer"),
+      },
+      {
+        id: "copy-path",
+        label: "Copiar ruta relativa",
+        onSelect: () => void copyRelativePath(item.path),
+      },
+    );
+    if (onFileHistory || (onFileBlame && !item.untracked)) {
+      if (onFileHistory) {
+        items.push({
+          id: "file-history",
+          label: "Ver historial",
+          separatorBefore: true,
+          onSelect: () => onFileHistory(item.path),
+        });
+      }
+      if (onFileBlame && !item.untracked) {
+        items.push({
+          id: "file-blame",
+          label: "Ver Blame",
+          separatorBefore: !onFileHistory,
+          onSelect: () => onFileBlame(item.path),
+        });
+      }
+    }
+    return items;
+  }
   async function createCommit() {
     if (
       !state ||
@@ -731,14 +1268,27 @@ export default function ChangesPanel({
             <div className="eyebrow">REPOSITORIO / CAMBIOS</div>
             <h1>Cambios</h1>
           </div>
-          <button
-            className="button"
-            onClick={reload}
-            disabled={writing || loading}
-          >
-            <ReloadIcon />
-            Actualizar cambios
-          </button>
+          <div className="panel-heading-actions">
+            {onOpenStash && state?.trusted && state.entries.length > 0 && (
+              <button
+                type="button"
+                className="button"
+                onClick={onOpenStash}
+                disabled={writing || loading}
+              >
+                <ArchiveIcon className="tone-amber" aria-hidden="true" />
+                Stash…
+              </button>
+            )}
+            <button
+              className="button"
+              onClick={reload}
+              disabled={writing || loading}
+            >
+              <ReloadIcon className="tone-git" aria-hidden="true" />
+              Actualizar cambios
+            </button>
+          </div>
         </div>
         {error && (
           <div
@@ -752,17 +1302,30 @@ export default function ChangesPanel({
           </div>
         )}
         {notice && (
-          <div
-            className="banner notice"
-            role="status"
-            ref={feedback}
+          <AutoHideBanner
+            message={notice}
+            autoHideMs={(() => {
+              const configured =
+                autoHideMs !== undefined
+                  ? autoHideMs
+                  : notificationDurationMs(
+                      loadCachedAppearance().notificationDuration,
+                    );
+              if (!configured) return null;
+              return lastRestored ? Math.max(configured, 8000) : configured;
+            })()}
+            onClose={() => {
+              setNotice("");
+              setLastRestored(null);
+            }}
+            bannerRef={feedback}
             tabIndex={-1}
           >
-            <span>{notice}</span>
             {lastRestored && (
               <button
+                type="button"
                 className="button"
-                style={{ marginLeft: "1rem" }}
+                style={{ marginLeft: "0.75rem" }}
                 onClick={() =>
                   setRestoreTarget({ path: lastRestored, isRedo: true })
                 }
@@ -770,7 +1333,7 @@ export default function ChangesPanel({
                 Rehacer cambios
               </button>
             )}
-          </div>
+          </AutoHideBanner>
         )}
         {blocked && (
           <div className="banner warning">
@@ -837,6 +1400,57 @@ export default function ChangesPanel({
             </button>
           </details>
         )}
+        {state?.trusted && state.entries.length > 0 && (
+          <div className="change-filter-bar">
+            <div className="change-filter-input-wrap">
+              <MagnifyingGlassIcon aria-hidden="true" />
+              <input
+                type="search"
+                className="change-filter-input"
+                aria-label="Filtrar archivos modificados"
+                placeholder="Filtrar archivos…"
+                value={filterQuery}
+                onChange={(event) => setFilterQuery(event.currentTarget.value)}
+              />
+              {filterQuery && (
+                <button
+                  type="button"
+                  className="change-filter-clear"
+                  aria-label="Limpiar filtro"
+                  onClick={() => setFilterQuery("")}
+                >
+                  <Cross2Icon />
+                </button>
+              )}
+            </div>
+            <div
+              className="change-view-toggle"
+              role="group"
+              aria-label="Modo de vista"
+            >
+              <button
+                type="button"
+                aria-pressed={viewMode === "list"}
+                onClick={() => {
+                  setViewMode("list");
+                  saveChangesViewMode("list");
+                }}
+              >
+                Lista
+              </button>
+              <button
+                type="button"
+                aria-pressed={viewMode === "tree"}
+                onClick={() => {
+                  setViewMode("tree");
+                  saveChangesViewMode("tree");
+                }}
+              >
+                Árbol
+              </button>
+            </div>
+          </div>
+        )}
         <div className="change-lists" aria-busy={loading}>
           {loading && !state ? (
             <div className="skeleton-list" aria-label="Leyendo cambios">
@@ -863,7 +1477,11 @@ export default function ChangesPanel({
                 aria-label={group.title}
               >
                 <h2>
-                  {group.area === "staged" ? <CheckIcon /> : <FileTextIcon />}
+                  {group.area === "staged" ? (
+                    <CheckIcon className="tone-green" aria-hidden="true" />
+                  ) : (
+                    <FileTextIcon className="tone-amber" aria-hidden="true" />
+                  )}
                   {group.title}
                   <span>{group.entries.length}</span>
                 </h2>
@@ -907,10 +1525,32 @@ export default function ChangesPanel({
                         type="button"
                         className="button"
                         disabled={!canWrite || selectedCount === 0}
-                        onClick={() => void prepareFiles([...selectedPaths])}
+                        onClick={() =>
+                          void prepareFiles(
+                            eligibleUnstaged
+                              .filter((entry) => selectedPaths.has(entry.path))
+                              .map((entry) => entry.path),
+                          )
+                        }
                       >
-                        <PlusIcon />
+                        <PlusIcon className="tone-git" aria-hidden="true" />
                         Preparar seleccionados
+                      </button>
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={!canWrite || selectedCount === 0}
+                        onClick={() =>
+                          setRestoreTarget({
+                            path: "",
+                            paths: eligibleUnstaged
+                              .filter((entry) => selectedPaths.has(entry.path))
+                              .map((entry) => entry.path),
+                            isRedo: false,
+                          })
+                        }
+                      >
+                        Deshacer seleccionados…
                       </button>
                       <button
                         type="button"
@@ -922,85 +1562,123 @@ export default function ChangesPanel({
                           )
                         }
                       >
-                        <CheckIcon />
+                        <CheckIcon className="tone-green" aria-hidden="true" />
                         Preparar todos
                       </button>
                     </div>
                   </div>
                 )}
-                {group.entries.length ? (
-                  group.entries.map((e) => {
-                    const current =
-                      selected?.path === e.path && selected.area === group.area;
-                    const statusCode = e.conflict
-                      ? "!"
-                      : e.untracked
-                        ? "?"
-                        : group.area === "staged"
-                          ? e.indexStatus
-                          : e.worktreeStatus;
-                    const statusClass = e.conflict
-                      ? "conflict"
-                      : e.untracked
-                        ? "untracked"
-                        : statusCode === "A"
-                          ? "added"
-                          : statusCode === "D"
-                            ? "deleted"
-                            : statusCode === "R" || statusCode === "C"
-                              ? "renamed"
-                              : "modified";
-                    return (
-                      <div
-                        className={`change-file-row ${current ? "selected" : ""}`}
-                        key={`${group.area}:${e.path}`}
-                      >
-                        {group.area === "unstaged" && (
-                          <input
-                            type="checkbox"
-                            aria-label={`Seleccionar ${e.path}`}
-                            checked={selectedPaths.has(e.path)}
-                            disabled={!canWrite || e.conflict || e.submodule}
-                            onChange={(event) => {
-                              const checked = event.currentTarget.checked;
-                              setSelectedPaths((paths) => {
-                                const next = new Set(paths);
-                                if (checked) next.add(e.path);
-                                else next.delete(e.path);
-                                return next;
-                              });
-                            }}
-                          />
-                        )}
+                {group.area === "staged" &&
+                  eligibleStaged.length > 0 &&
+                  !blocked && (
+                    <div
+                      className="change-bulk-actions"
+                      role="group"
+                      aria-label="Acciones de preparados"
+                    >
+                      <span className="change-selection-count">
+                        {eligibleStaged.length}{" "}
+                        {eligibleStaged.length === 1 ? "listo" : "listos"}
+                      </span>
+                      <div>
                         <button
-                          disabled={writing}
-                          className="change-file"
-                          aria-pressed={current}
-                          onClick={() =>
-                            setSelected({ path: e.path, area: group.area })
-                          }
-                          title={e.path}
+                          type="button"
+                          className="button"
+                          disabled={!canWrite}
+                          onClick={() => void unstageAll()}
                         >
-                          <span className={`file-status ${statusClass}`}>
-                            {statusCode}
-                          </span>
-                          <span className="change-path">{e.path}</span>
-                          {e.submodule && <small>submódulo</small>}
+                          <MinusIcon
+                            className="tone-safety"
+                            aria-hidden="true"
+                          />
+                          Quitar todos
                         </button>
                       </div>
-                    );
-                  })
+                    </div>
+                  )}
+                {group.entries.length ? (
+                  viewMode === "tree" ? (
+                    renderTreeNodes(buildFileTree(group.entries), group.area)
+                  ) : (
+                    group.entries.map((e) => renderFileRow(e, group.area))
+                  )
                 ) : (
                   <p className="change-empty">
-                    {group.area === "staged"
-                      ? "Prepara archivos o bloques para incluirlos en el commit."
-                      : state?.entries.length
-                        ? "No hay cambios sin preparar."
-                        : "Árbol de trabajo limpio."}
+                    {trimmedFilter &&
+                    (group.area === "staged"
+                      ? allStaged.length > 0
+                      : allUnstaged.length > 0)
+                      ? "Sin coincidencias para el filtro."
+                      : group.area === "staged"
+                        ? "Prepara archivos o bloques para incluirlos en el commit."
+                        : state?.entries.length
+                          ? "No hay cambios sin preparar."
+                          : "Árbol de trabajo limpio."}
                   </p>
                 )}
               </section>
             ))
+          )}
+          {state?.trusted && (
+            <details
+              className="change-group assume-unchanged-section"
+              onToggle={(event) => {
+                if (event.currentTarget.open && !assumeLoaded) {
+                  void loadAssumeUnchanged();
+                }
+              }}
+            >
+              <summary>
+                <span>
+                  Ignorados localmente (assume-unchanged)
+                  {assumeUnchanged.length > 0
+                    ? ` · ${assumeUnchanged.length}`
+                    : ""}
+                </span>
+              </summary>
+              <div className="assume-unchanged-body">
+                <p className="assume-unchanged-note">
+                  Usa <code>git update-index --assume-unchanged</code> para
+                  ocultar cambios locales en archivos ya rastreados sin editar{" "}
+                  <code>.gitignore</code>.
+                </p>
+                {assumeUnchanged.length === 0 ? (
+                  <p className="change-empty">
+                    No hay archivos ignorados localmente.
+                  </p>
+                ) : (
+                  <>
+                    <div className="assume-unchanged-actions">
+                      <button
+                        type="button"
+                        className="button"
+                        disabled={!canWrite}
+                        onClick={() => void clearAllAssumeUnchanged()}
+                      >
+                        Restaurar todos
+                      </button>
+                    </div>
+                    <ul className="assume-unchanged-list">
+                      {assumeUnchanged.map((ignoredPath) => (
+                        <li key={ignoredPath}>
+                          <code title={ignoredPath}>{ignoredPath}</code>
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={!canWrite}
+                            onClick={() =>
+                              void toggleAssumeUnchanged(ignoredPath, false)
+                            }
+                          >
+                            Volver a rastrear
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            </details>
           )}
         </div>
         <form
@@ -1165,8 +1843,7 @@ export default function ChangesPanel({
                 </button>
                 {selected.area === "unstaged" &&
                   !selectedEntry?.conflict &&
-                  !selectedEntry?.submodule &&
-                  !selectedEntry?.untracked && (
+                  !selectedEntry?.submodule && (
                     <>
                       <button
                         className="button"
@@ -1178,22 +1855,58 @@ export default function ChangesPanel({
                           })
                         }
                       >
-                        Restaurar archivo…
+                        Deshacer cambios…
                       </button>
-                      <button
-                        className="button"
-                        disabled={!canWrite}
-                        onClick={() =>
-                          setRestoreTarget({
-                            path: selected.path,
-                            isRedo: true,
-                          })
-                        }
-                      >
-                        Rehacer…
-                      </button>
+                      {!selectedEntry?.untracked && (
+                        <button
+                          className="button"
+                          disabled={!canWrite}
+                          onClick={() =>
+                            setRestoreTarget({
+                              path: selected.path,
+                              isRedo: true,
+                            })
+                          }
+                        >
+                          Rehacer…
+                        </button>
+                      )}
                     </>
                   )}
+                {!selectedEntry?.submodule && (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!canWrite}
+                    onClick={() => setGitignoreTarget({ path: selected.path })}
+                  >
+                    .gitignore…
+                  </button>
+                )}
+                {!selectedEntry?.untracked &&
+                  !selectedEntry?.conflict &&
+                  !selectedEntry?.submodule && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={!canWrite}
+                      onClick={() =>
+                        void toggleAssumeUnchanged(selected.path, true)
+                      }
+                    >
+                      Ignorar localmente
+                    </button>
+                  )}
+                {!selectedEntry?.conflict && !selectedEntry?.submodule && (
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={!canWrite}
+                    onClick={() => setMoveTarget({ source: selected.path })}
+                  >
+                    Mover…
+                  </button>
+                )}
                 {!selectedEntry?.untracked && !selectedEntry?.submodule && (
                   <>
                     {onFileHistory && (
@@ -1443,6 +2156,7 @@ export default function ChangesPanel({
         <RestoreDialog
           repoId={repoId}
           path={restoreTarget.path}
+          paths={restoreTarget.paths}
           isRedo={restoreTarget.isRedo}
           onClose={() => setRestoreTarget(null)}
           onLock={onLock}
@@ -1456,6 +2170,55 @@ export default function ChangesPanel({
             setLastRestored(restoreTarget.isRedo ? null : restoreTarget.path);
             await reload();
           }}
+          onBatchRestored={async (outcome) => {
+            accept(outcome.result.changes);
+            setNotice(outcome.message);
+            setLastRestored(null);
+            await reload();
+          }}
+        />
+      )}
+      {gitignoreTarget && (
+        <GitignoreDialog
+          repoId={repoId}
+          path={gitignoreTarget.path}
+          isDir={gitignoreTarget.isDir}
+          onClose={() => setGitignoreTarget(null)}
+          onLock={onLock}
+          onApplied={async (outcome) => {
+            accept(outcome.changes);
+            setNotice(outcome.message);
+            await reload();
+          }}
+          onUseAssumeUnchanged={async (targetPath) => {
+            await toggleAssumeUnchanged(targetPath, true);
+          }}
+        />
+      )}
+      {moveTarget && (
+        <MovePathDialog
+          repoId={repoId}
+          initialSource={moveTarget.source}
+          onClose={() => setMoveTarget(null)}
+          onLock={onLock}
+          onMoved={async (outcome) => {
+            accept(outcome.changes);
+            setNotice(outcome.message);
+            await reload();
+          }}
+        />
+      )}
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          label={
+            contextMenu.kind === "file"
+              ? `Acciones de archivo ${contextMenu.entry.path}`
+              : `Acciones de carpeta ${contextMenu.path}`
+          }
+          items={contextMenuItems(contextMenu)}
+          onClose={() => setContextMenu(null)}
         />
       )}
     </>

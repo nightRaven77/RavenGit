@@ -603,3 +603,68 @@ it("cancelar la eliminación no mueve carpetas y vuelve a quitar sólo de la lis
   ).toBe(false);
   expect(api.mock.calls).toEqual([["read_repository_library"]]);
 });
+it("permite revisar y mover la carpeta completa de un repositorio a otra ubicación", async () => {
+  vi.mocked(open).mockResolvedValue("/fixture/nuevo-padre");
+  const movedLibrary = {
+    ...library,
+    repositories: [{ ...entry, path: "/fixture/nuevo-padre/ProyectoMove" }],
+  };
+  api.mockImplementation(async (command) => {
+    if (command === "read_repository_library") return structuredClone(library);
+    if (command === "preview_repository_move") {
+      return {
+        token: "move-token",
+        sourcePath: entry.path,
+        destinationPath: "/fixture/nuevo-padre/ProyectoMove",
+        name: "ProyectoMove",
+        hadTrust: true,
+      };
+    }
+    if (command === "confirm_repository_move") {
+      return {
+        library: movedLibrary,
+        newPath: "/fixture/nuevo-padre/ProyectoMove",
+        warning: null,
+      };
+    }
+    throw { message: "Operación no esperada" };
+  });
+
+  const onMoved = vi.fn().mockResolvedValue(undefined);
+  render(
+    <LibraryDialog
+      onOpen={vi.fn().mockResolvedValue(true)}
+      onClose={vi.fn()}
+      onForgot={vi.fn()}
+      onMoved={onMoved}
+    />,
+  );
+
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Mover carpeta de Proyecto" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Elegir destino…" }),
+  );
+  const nameInput = screen.getByRole("textbox", {
+    name: "Nombre de carpeta para Proyecto",
+  });
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, "ProyectoMove");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Revisar traslado" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Confirmar traslado" }),
+  );
+
+  expect(api).toHaveBeenCalledWith("confirm_repository_move", {
+    sourcePath: entry.path,
+    token: "move-token",
+    keepTrust: true,
+  });
+  expect(onMoved).toHaveBeenCalledWith(
+    entry.path,
+    "/fixture/nuevo-padre/ProyectoMove",
+  );
+});

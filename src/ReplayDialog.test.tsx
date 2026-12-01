@@ -246,3 +246,28 @@ it("sin confianza no permite revisar ni ejecutar", async () => {
   ).toBeNull();
   expect(api.mock.calls.map(([command]) => command)).toEqual(["read_replay"]);
 });
+
+it("valida formato de hash completo y muestra restricción como alerta", async () => {
+  api.mockResolvedValueOnce({
+    ...options,
+    restriction: "Guarda tus cambios en un commit antes de gestionar ramas.",
+  });
+  mount();
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.className).toContain("banner warning");
+
+  const input = screen.getByLabelText(
+    "Hash completo del commit",
+  ) as HTMLInputElement;
+  await userEvent.clear(input);
+  await userEvent.type(input, "abc123");
+  await screen.findByText(/hash hexadecimal completo de 40 o 64 caracteres/);
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Revisar Cherry-pick",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});

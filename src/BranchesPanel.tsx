@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import MergeRecovery from "./MergeRecovery";
 import RebaseRecovery from "./RebaseRecovery";
 import InteractiveRebaseDialog from "./InteractiveRebaseDialog";
@@ -12,7 +14,7 @@ import type {
   RebasePreview,
   RebaseEdit,
 } from "./types";
-import { emitOperation, nextOperationId } from "./operations";
+import { emitActivity, emitOperation, nextOperationId } from "./operations";
 
 type Props = {
   active: boolean;
@@ -97,12 +99,19 @@ export default function BranchesPanel({
     if (flight.current || !allowed || !state) return;
     flight.current = true;
     const sequence = ++request.current;
+    const activityId = nextOperationId();
     setBusy(true);
     onLock(true);
     setError("");
     setNotice("");
     setMergePreview(null);
     setRebasePreview(null);
+    emitActivity({
+      id: activityId,
+      label: `Revisando merge de ${source}`,
+      detail: "Calculando relación de commits sin modificar archivos…",
+      active: true,
+    });
     try {
       const result = await invoke<MergePreview>("preview_merge", {
         id: repoId,
@@ -113,6 +122,7 @@ export default function BranchesPanel({
     } catch (error) {
       if (sequence === request.current) setError(message(error));
     } finally {
+      emitActivity({ id: activityId, label: "", active: false });
       flight.current = false;
       setBusy(false);
       onLock(false);
@@ -124,12 +134,19 @@ export default function BranchesPanel({
     if (flight.current || !allowed || !state) return;
     flight.current = true;
     const sequence = ++request.current;
+    const activityId = nextOperationId();
     setBusy(true);
     onLock(true);
     setError("");
     setNotice("");
     setMergePreview(null);
     setRebasePreview(null);
+    emitActivity({
+      id: activityId,
+      label: `Revisando rebase sobre ${base}`,
+      detail: "Calculando secuencia de commits locales…",
+      active: true,
+    });
     try {
       const result = await invoke<RebasePreview>("preview_rebase", {
         id: repoId,
@@ -140,6 +157,7 @@ export default function BranchesPanel({
     } catch (error) {
       if (sequence === request.current) setError(message(error));
     } finally {
+      emitActivity({ id: activityId, label: "", active: false });
       flight.current = false;
       setBusy(false);
       onLock(false);
@@ -415,16 +433,30 @@ export default function BranchesPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <div className="banner error" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </div>
+            </DialogBanner>
           )}
           {notice && (
-            <div className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </div>
+            </DialogBanner>
           )}
           {loading && <p role="status">Leyendo ramas y cambios locales…</p>}
+          {busy && (
+            <p className="inline-busy-status" role="status">
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <span>Ejecutando operación en ramas…</span>
+            </p>
+          )}
           {state && !state.trusted && (
             <section className="trust-panel">
               <h2>Autorizar este repositorio</h2>
@@ -461,9 +493,9 @@ export default function BranchesPanel({
                 Rama activa: <strong>{state.current ?? "HEAD separado"}</strong>
               </p>
               {state.restriction && (
-                <div className="banner warning" role="status">
+                <DialogBanner variant="warning" role="alert">
                   {state.restriction}
-                </div>
+                </DialogBanner>
               )}
               <p>
                 Usa Cambiar junto a la rama con la que quieras trabajar. Se
@@ -602,10 +634,10 @@ export default function BranchesPanel({
                   </p>
                 )}
                 {rebasePreview.containsMerges && (
-                  <p className="banner warning">
+                  <DialogBanner variant="warning" role="alert">
                     El rango contiene merges. Su tratamiento requiere un flujo
                     específico todavía pendiente.
-                  </p>
+                  </DialogBanner>
                 )}
                 <button
                   className="button"

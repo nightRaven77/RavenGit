@@ -358,3 +358,31 @@ it("un HEAD remoto inutilizable mantiene visible el aviso tras abrir las referen
   expect(handlers.onClose).toHaveBeenCalledTimes(1);
   expect(api).toHaveBeenCalledTimes(1);
 });
+it("permite inicializar Git dentro de una carpeta existente conservando sus archivos", async () => {
+  vi.mocked(open).mockResolvedValue("/fixtures/mi-proyecto");
+  api.mockResolvedValue({ path: "/fixtures/mi-proyecto", branch: "main" });
+  const handlers = mount(true, "initialize");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Carpeta existente" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Elegir carpeta existente…" }),
+  );
+  await userEvent.click(
+    screen.getByRole("checkbox", {
+      name: /Confirmo inicializar Git en la carpeta existente/,
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Inicializar repositorio" }),
+  );
+
+  expect(api).toHaveBeenCalledWith("initialize_existing_repository", {
+    path: "/fixtures/mi-proyecto",
+    branch: "main",
+  });
+  await waitFor(() =>
+    expect(handlers.onOpen).toHaveBeenCalledWith("/fixtures/mi-proyecto"),
+  );
+});

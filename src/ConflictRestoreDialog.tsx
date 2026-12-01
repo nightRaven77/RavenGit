@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import { emitOperation, nextOperationId } from "./operations";
 type Entry = {
   id: string;
@@ -225,18 +226,30 @@ export default function ConflictRestoreDialog({
   return (
     <dialog
       ref={element}
-      className="operation-dialog restore-dialog"
+      className="operation-dialog dialog-lg restore-dialog"
       aria-labelledby="restore-title"
       aria-busy={busy || loading}
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === element.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="restore-title">Recuperar respaldo de conflicto</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">RESPALDO DE CONFLICTOS</span>
+          <h2 id="restore-title">Recuperar respaldo de conflicto</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>
@@ -244,11 +257,23 @@ export default function ConflictRestoreDialog({
         índice se conserva, incluso si ya preparaste la resolución.
       </p>
       {error && (
-        <p role="alert" className="banner error">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
+          {notice}
+        </DialogBanner>
+      )}
       {loading && <p role="status">Leyendo respaldos…</p>}
       {!loading && trusted === true && entries.length === 0 && (
         <p>No hay respaldos disponibles para consultar en este repositorio.</p>
@@ -292,7 +317,11 @@ export default function ConflictRestoreDialog({
           Identificador: <code>{entry.id}</code>
         </p>
       )}
-      {entry?.restriction && <p role="alert">{entry.restriction}</p>}
+      {entry?.restriction && (
+        <DialogBanner variant="warning" role="alert">
+          {entry.restriction}
+        </DialogBanner>
+      )}
       <div className="commit-actions">
         <button
           className="button"
@@ -316,10 +345,10 @@ export default function ConflictRestoreDialog({
             HEAD <code>{review.head}</code>
           </p>
           {review.currentChanged && (
-            <p className="banner warning" role="alert">
+            <DialogBanner variant="warning" role="alert">
               El archivo cambió después del guardado original. Su contenido
               actual se conservará en un respaldo nuevo antes del reemplazo.
-            </p>
+            </DialogBanner>
           )}
           <p id="restore-reading-help">
             Con el contenido enfocado, Inicio y Fin llevan al principio y al

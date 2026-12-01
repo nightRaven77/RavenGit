@@ -107,3 +107,26 @@ it("muestra y permite cambiar el estilo del grafo entre Tributary y Compacto", a
   );
   expect(onChangeGraphStyle).toHaveBeenLastCalledWith("tributary");
 });
+
+it("permite cambiar la duración de auto-ocultación de notificaciones", async () => {
+  const onChangeNotificationDuration = vi.fn();
+
+  render(
+    <AppearanceDialog
+      theme="obsidian"
+      graphPalette="kraken"
+      notificationDuration="normal"
+      onChange={vi.fn()}
+      onChangeNotificationDuration={onChangeNotificationDuration}
+      onClose={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: /Larga \(9 s\)/ }));
+  expect(onChangeNotificationDuration).toHaveBeenLastCalledWith("long");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: /Manual \(sin ocultar\)/ }),
+  );
+  expect(onChangeNotificationDuration).toHaveBeenLastCalledWith("manual");
+});

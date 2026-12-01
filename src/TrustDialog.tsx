@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CheckIcon, LockClosedIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 
 export interface TrustDialogProps {
   repoId: string;
@@ -130,9 +131,13 @@ export default function TrustDialog({
         </div>
 
         {error && (
-          <div className="banner error" role="alert">
-            <span>{error}</span>
-          </div>
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
+            {error}
+          </DialogBanner>
         )}
       </div>
 

@@ -1,6 +1,36 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import { emitOperation, nextOperationId } from "./operations";
+
+function validateTagName(raw: string): string | null {
+  if (!raw.trim()) return null;
+  if (raw !== raw.trim()) {
+    return "El nombre de la etiqueta no debe tener espacios al principio o al final.";
+  }
+  if (
+    raw.startsWith("-") ||
+    raw.startsWith("/") ||
+    raw.endsWith("/") ||
+    raw.endsWith(".") ||
+    raw.endsWith(".lock") ||
+    raw.includes("..") ||
+    raw.includes("//") ||
+    raw.includes("@{") ||
+    raw.includes("~") ||
+    raw.includes("^") ||
+    raw.includes(":") ||
+    raw.includes("?") ||
+    raw.includes("*") ||
+    raw.includes("[") ||
+    raw.includes("\\") ||
+    /\s/.test(raw) ||
+    /[\x00-\x1f\x7f]/.test(raw)
+  ) {
+    return "El nombre no es válido para una etiqueta Git (sin espacios, «..», «~», «^», «:», «?» ni guion inicial).";
+  }
+  return null;
+}
 
 type Plan = { token: string; name: string; commit: string; subject: string };
 export default function TagDialog({
@@ -135,17 +165,29 @@ export default function TagDialog({
   return (
     <dialog
       ref={dialog}
-      className="operation-dialog"
+      className="operation-dialog dialog-md"
       aria-labelledby="tag-title"
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="tag-title">Crear etiqueta ligera</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">ETIQUETAS LOCALES</span>
+          <h2 id="tag-title">Crear etiqueta ligera</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>
@@ -154,14 +196,22 @@ export default function TagDialog({
         remotos.
       </p>
       {error && (
-        <p className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {notice && (
-        <p className="banner" role="status">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </p>
+        </DialogBanner>
       )}
       {done && onPublish && (
         <button
@@ -207,12 +257,17 @@ export default function TagDialog({
               )}
             </select>
           </label>
+          {validateTagName(name) && (
+            <DialogBanner variant="warning" role="alert">
+              {validateTagName(name)}
+            </DialogBanner>
+          )}
           <p>
             <code>{target}</code>
           </p>
           <button
             className="button"
-            disabled={busy || !name.trim()}
+            disabled={busy || !name.trim() || !!validateTagName(name)}
             onClick={() => void run(false)}
           >
             Revisar etiqueta

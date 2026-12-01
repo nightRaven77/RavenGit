@@ -25,6 +25,7 @@ pub(crate) struct RepoSession {
     pub(crate) stash_plan: Arc<Mutex<Option<stash::Plan>>>,
     pub(crate) conflict_plan: Arc<Mutex<Option<conflict_edit::Session>>>,
     pub(crate) worktree_restore_plan: Arc<Mutex<Option<worktree_restore::Plan>>>,
+    pub(crate) worktree_batch_restore_plan: Arc<Mutex<Option<worktree_restore::BatchPlan>>>,
     pub(crate) snapshot_restore_plan: Arc<Mutex<Option<crate::snapshots::RestorePlan>>>,
     pub(crate) undo_plan: Arc<Mutex<Option<undo::Plan>>>,
 }
@@ -45,6 +46,7 @@ impl RepoSession {
             stash_plan: Arc::new(Mutex::new(None)),
             conflict_plan: Arc::new(Mutex::new(None)),
             worktree_restore_plan: Arc::new(Mutex::new(None)),
+            worktree_batch_restore_plan: Arc::new(Mutex::new(None)),
             snapshot_restore_plan: Arc::new(Mutex::new(None)),
             undo_plan: Arc::new(Mutex::new(None)),
         }
@@ -67,6 +69,10 @@ impl RepoSession {
         *self.stash_plan.lock().map_err(|_| fail())? = None;
         *self.conflict_plan.lock().map_err(|_| fail())? = None;
         *self.worktree_restore_plan.lock().map_err(|_| fail())? = None;
+        *self
+            .worktree_batch_restore_plan
+            .lock()
+            .map_err(|_| fail())? = None;
         *self.snapshot_restore_plan.lock().map_err(|_| fail())? = None;
         *self.undo_plan.lock().map_err(|_| fail())? = None;
         Ok(())
@@ -90,6 +96,7 @@ pub(crate) struct AppState {
     pub(crate) settings_lock: Arc<Mutex<()>>,
     pub(crate) next: AtomicU64,
     pub(crate) delete_plan: Arc<Mutex<Option<crate::repository_delete::Plan>>>,
+    pub(crate) move_plan: Arc<Mutex<Option<crate::repository_move::Plan>>>,
 }
 
 pub(crate) fn stop_watcher_for(

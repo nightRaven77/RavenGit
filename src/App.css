@@ -916,14 +916,43 @@ p {
   gap: 8px;
   margin: 0 22px 12px;
   padding: 10px 12px;
-  border-radius: 5px;
+  border-radius: 6px;
   border: 1px solid var(--border-strong);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .banner svg {
   flex-shrink: 0;
   margin-top: 2px;
+}
+.banner-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.banner-message {
+  min-width: 0;
+}
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.banner-actions .button {
+  margin-left: 0;
+  font-size: 11px;
+  padding: 4px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-control);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.banner-actions .button:hover:not(:disabled) {
+  background: var(--bg-control-hover);
 }
 .banner.error {
   background: var(--danger-soft);
@@ -940,7 +969,13 @@ p {
   color: var(--accent-text);
   border-color: var(--accent-border);
 }
-.banner button {
+.banner.success {
+  background: var(--success-soft);
+  color: var(--success-text);
+  border-color: var(--success-border);
+}
+.banner > button:not(.button),
+.banner-close {
   margin-left: auto;
   background: transparent;
   border: 0;
@@ -948,6 +983,7 @@ p {
   line-height: 1;
   color: inherit;
   flex-shrink: 0;
+  cursor: pointer;
 }
 .empty-state {
   display: flex;
@@ -1292,9 +1328,29 @@ p {
   background: var(--success);
   border-radius: 50%;
 }
+.status-dot.busy {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  animation: breathe 0.9s ease-in-out infinite alternate;
+}
 .statusbar svg {
   width: 11px;
   height: 11px;
+}
+@keyframes ravengit-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin-icon {
+  animation: ravengit-spin 0.9s linear infinite;
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin-icon,
+  .status-dot.busy {
+    animation: none;
+  }
 }
 .skeleton-list {
   padding: 24px;
@@ -1475,8 +1531,8 @@ p {
   transform: translateY(-1.5px) rotate(-4deg);
 }
 .command-action:hover:not(:disabled) .anim-tilt,
-.header-appearance-btn:hover:not(:disabled) .anim-tilt,
-.workspace-tools > summary:hover .anim-tilt {
+.header-settings-item:hover:not(:disabled) .anim-tilt,
+.workspace-tools-trigger:hover:not(:disabled) .anim-tilt {
   transform: rotate(-10deg) scale(1.06);
 }
 .header-icon-btn:hover:not(:disabled) .anim-book-right {

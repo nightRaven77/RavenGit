@@ -212,3 +212,41 @@ it("keeps advanced remotes read only", async () => {
       (screen.getByRole("button", { name }) as HTMLButtonElement).disabled,
     ).toBe(true);
 });
+it("permite incluir etiquetas nuevas en Fetch de forma opcional", async () => {
+  const done = mount();
+  await userEvent.click(await screen.findByRole("button", { name: "Fetch…" }));
+  await userEvent.click(
+    screen.getByRole("checkbox", {
+      name: /Descargar también etiquetas remotas nuevas/,
+    }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+  await waitFor(() => expect(done).toHaveBeenCalledOnce());
+  expect(api).toHaveBeenCalledWith("contact_remote", {
+    id: "repo",
+    token: "before",
+    name: "upstream",
+    fetch: true,
+    includeTags: true,
+  });
+});
+
+it("muestra nota tranquilizadora con cambios pendientes y enlace directo a Pull", async () => {
+  const onPull = vi.fn();
+  render(
+    <RemotesPanel
+      active
+      repoId="repo"
+      pendingChangesCount={4}
+      onLock={vi.fn()}
+      onUpdated={vi.fn(async () => true)}
+      onPull={onPull}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Fetch…" }));
+  await screen.findByText(/Tienes 4 cambios pendientes\. Fetch sólo actualiza/);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Ir a Pull para revisar e integrar" }),
+  );
+  expect(onPull).toHaveBeenCalledOnce();
+});

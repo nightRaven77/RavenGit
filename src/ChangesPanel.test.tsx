@@ -931,4 +931,241 @@ describe("Cambios y commits", () => {
     });
     await waitFor(() => expect(onCommitted).toHaveBeenCalledTimes(1));
   });
+
+  it("permite ignorar localmente con --assume-unchanged y restaurar seguimiento", async () => {
+    api.mockImplementation(async (command) => {
+      if (command === "read_changes") return base;
+      if (command === "read_file_diff") return preview;
+      if (command === "set_assume_unchanged") {
+        const { ignored } = (await Promise.resolve({ ignored: true })) as {
+          ignored?: boolean;
+        };
+        void ignored;
+        return {
+          state: { trusted: true, paths: [entry.path] },
+          changes: { ...base, token: "after-ignore", entries: [] },
+          message: `«${entry.path}» se ignorará localmente (--assume-unchanged).`,
+        };
+      }
+      if (command === "read_assume_unchanged") {
+        return { trusted: true, paths: [entry.path] };
+      }
+      if (command === "clear_assume_unchanged") {
+        return {
+          state: { trusted: true, paths: [] },
+          changes: base,
+          message: "Se restauró el seguimiento normal de 1 archivo.",
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const user = userEvent.setup();
+    mount();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Ignorar localmente" }),
+    );
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("set_assume_unchanged", {
+        id: "repo-1",
+        path: entry.path,
+        ignored: true,
+      });
+    });
+
+    expect(
+      screen.getByText(/Ignorados localmente \(assume-unchanged\) · 1/),
+    ).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Restaurar todos" }));
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("clear_assume_unchanged", {
+        id: "repo-1",
+      });
+    });
+  });
+
+  it("filtra archivos modificados, muestra Stash… y quita todos los preparados", async () => {
+    const mixedState = {
+      ...base,
+      entries: [
+        entry,
+        {
+          ...entry,
+          path: "src/otro.ts",
+          indexStatus: "M",
+          worktreeStatus: " ",
+        },
+        {
+          ...entry,
+          path: "README.md",
+          indexStatus: "A",
+          worktreeStatus: " ",
+        },
+      ],
+    };
+    api.mockImplementation(async (command) => {
+      if (command === "read_changes") return mixedState;
+      if (command === "read_file_diff") return preview;
+      if (command === "unstage_files") {
+        return {
+          changes: { ...base, token: "after-unstage-all", entries: [entry] },
+          commitHash: null,
+          warning: null,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const user = userEvent.setup();
+    const onOpenStash = vi.fn();
+    render(
+      <ChangesPanel
+        active
+        repoId="repo-1"
+        onLock={vi.fn()}
+        onCommitted={vi.fn(async () => true)}
+        onOpenStash={onOpenStash}
+      />,
+    );
+
+    const stashButton = await screen.findByRole("button", { name: "Stash…" });
+    await user.click(stashButton);
+    expect(onOpenStash).toHaveBeenCalledTimes(1);
+
+    const filterInput = screen.getByRole("searchbox", {
+      name: "Filtrar archivos modificados",
+    });
+    await user.type(filterInput, "readme");
+
+    expect(screen.queryByRole("button", { name: /src\/otro\.ts/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /README\.md/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Limpiar filtro" }));
+    expect(screen.getByRole("button", { name: /src\/otro\.ts/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Quitar todos" }));
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("unstage_files", {
+        id: "repo-1",
+        token: mixedState.token,
+        paths: ["src/otro.ts", "README.md"],
+      });
+    });
+  });
+
+  it("abre el menú contextual de archivo, ejecuta acción rápida de fila y cambia a vista de árbol", async () => {
+    const nestedState = {
+      ...base,
+      entries: [
+        entry,
+        {
+          ...entry,
+          path: "src/ui/Panel.tsx",
+          indexStatus: " ",
+          worktreeStatus: "M",
+        },
+      ],
+    };
+    api.mockImplementation(async (command) => {
+      if (command === "read_changes") return nestedState;
+      if (command === "read_file_diff") return preview;
+      if (command === "open_file_in_external") {
+        return {
+          appId: "vscode",
+          appName: "VS Code",
+          kind: "editor",
+          message: "Abierto en VS Code",
+        };
+      }
+      if (command === "change_file") {
+        return {
+          changes: {
+            ...nestedState,
+            token: "after-stage",
+            entries: [
+              entry,
+              {
+                ...entry,
+                path: "src/ui/Panel.tsx",
+                indexStatus: "M",
+                worktreeStatus: " ",
+              },
+            ],
+          },
+          commitHash: null,
+          warning: null,
+        };
+      }
+      throw new Error(`Unexpected command: ${command}`);
+    });
+
+    const user = userEvent.setup();
+    mount();
+
+    const targetRowBtn = await screen.findByRole("button", {
+      name: /src\/ui\/Panel\.tsx/,
+    });
+    fireEvent.contextMenu(targetRowBtn.closest(".change-file-row")!, {
+      clientX: 40,
+      clientY: 60,
+    });
+
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Abrir en editor" }),
+    );
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("open_file_in_external", {
+        id: "repo-1",
+        path: "src/ui/Panel.tsx",
+        kind: "editor",
+      });
+    });
+
+    await user.click(
+      within(targetRowBtn.closest(".change-file-row")!).getByRole("button", {
+        name: "Preparar rápido",
+      }),
+    );
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("change_file", {
+        id: "repo-1",
+        token: nestedState.token,
+        path: "src/ui/Panel.tsx",
+        area: "unstaged",
+        hunkIndex: null,
+        previewToken: null,
+      });
+    });
+
+    await user.click(screen.getByRole("button", { name: "Árbol" }));
+    const folderButton = await screen.findByRole("button", {
+      name: "src/ui",
+    });
+    expect(folderButton).toBeTruthy();
+
+    fireEvent.contextMenu(folderButton, { clientX: 50, clientY: 80 });
+    expect(
+      await screen.findByRole("menuitem", {
+        name: "Añadir carpeta al .gitignore…",
+      }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("menuitem", { name: "Mover carpeta…" }),
+    ).toBeTruthy();
+
+    await user.keyboard("{Escape}");
+    await user.click(folderButton);
+    expect(screen.queryByRole("button", { name: /Panel\.tsx/ })).toBeNull();
+    await user.click(folderButton);
+    expect(screen.getByRole("button", { name: /Panel\.tsx/ })).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Lista" }));
+    expect(
+      screen
+        .getByRole("button", { name: "Lista" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
 });

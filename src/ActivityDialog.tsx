@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
+import DialogBanner from "./DialogBanner";
 import type { OperationKey } from "./operations";
 
 type Status = "confirmed" | "unchanged" | "warning" | "uncertain" | "error";
@@ -170,14 +171,22 @@ export default function ActivityDialog({ onClose }: { onClose: () => void }) {
         identificadores neutros.
       </p>
       {error && (
-        <div className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </div>
+        </DialogBanner>
       )}
       {notice && (
-        <div className="banner notice" role="status">
+        <DialogBanner
+          variant="notice"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </div>
+        </DialogBanner>
       )}
       <div className="library-entry-actions">
         <button className="button" disabled={busy} onClick={() => void load()}>

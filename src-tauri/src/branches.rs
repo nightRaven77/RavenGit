@@ -23,6 +23,14 @@ pub struct State {
     pub head: Option<String>,
     pub branches: Vec<Branch>,
     pub restriction: Option<String>,
+    #[serde(skip)]
+    pub(crate) hard_restriction: Option<String>,
+    #[serde(skip)]
+    pub(crate) pending_changes: usize,
+    #[serde(skip)]
+    pub(crate) tracked_changes: usize,
+    #[serde(skip)]
+    pub(crate) untracked_changes: usize,
 }
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -59,6 +67,10 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
             head: None,
             branches: vec![],
             restriction: None,
+            hard_restriction: None,
+            pending_changes: 0,
+            tracked_changes: 0,
+            untracked_changes: 0,
         });
     }
     let changes = changes::read(repo, true)?;
@@ -88,29 +100,59 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
     let sparse =
         git::text(&repo.path, &["config", "--bool", "core.sparseCheckout"]).unwrap_or_default();
     let split = git::text(&repo.path, &["rev-parse", "--shared-index-path"])?;
-    let restriction = if git_path(repo, "ravengit-stash.json")?.exists() {
-        Some("Revisa la recuperación desde Stash antes de gestionar ramas.")
-    } else if git_path(repo, "ravengit-replay.json")?.exists() {
-        Some("Recupera la operación de commit o revisa su registro desde Operaciones de commit antes de gestionar ramas.")
-    } else if changes.operation.is_some() || changes.entries.iter().any(|entry| entry.conflict) {
-        Some("Termina la operación Git o resuelve los conflictos antes de gestionar ramas.")
-    } else if !changes.entries.is_empty() {
-        Some("Guarda tus cambios en un commit antes de gestionar ramas. Incluye los archivos sin seguimiento.")
-    } else if changes.head.is_none() {
-        Some("Crea el primer commit antes de gestionar ramas.")
-    } else if worktrees.split('\0').filter(|field| field.starts_with("worktree ")).count() != 1 || repo.path.join(".git").is_file() {
-        Some("La gestión de ramas con worktrees enlazados o directorios Git externos todavía no está disponible.")
-    } else if index.split(|byte| *byte == 0).any(|entry| entry.starts_with(b"160000 ")) {
-        Some("La gestión de ramas con submódulos todavía no está disponible.")
-    } else if sparse.trim() == "true" || !split.trim().is_empty() {
-        Some("La gestión de ramas con sparse checkout o split index todavía no está disponible.")
-    } else if flags.split(|byte| *byte == 0).any(|entry| entry.first().is_some_and(|flag| flag.is_ascii_lowercase() || *flag == b'S')) {
-        Some("Revisa las marcas assume-unchanged o skip-worktree desde Git antes de gestionar ramas; pueden ocultar cambios locales.")
-    } else if git_path(repo, "index.lock")?.exists() || git_path(repo, "HEAD.lock")?.exists() {
-        Some("Git está ocupado. No se elimina ningún lock existente.")
-    } else {
-        None
-    }.map(String::from);
+    let pending_changes = changes.entries.len();
+    let untracked_changes = changes.entries.iter().filter(|e| e.untracked).count();
+    let tracked_changes = pending_changes.saturating_sub(untracked_changes);
+    let has_stash_record = git_path(repo, "ravengit-stash.json")?.exists();
+    let has_replay_record = git_path(repo, "ravengit-replay.json")?.exists();
+    let has_active_conflict_or_op =
+        changes.operation.is_some() || changes.entries.iter().any(|entry| entry.conflict);
+    let worktree_unsupported = worktrees
+        .split('\0')
+        .filter(|field| field.starts_with("worktree "))
+        .count()
+        != 1
+        || repo.path.join(".git").is_file();
+    let has_submodules = index
+        .split(|byte| *byte == 0)
+        .any(|entry| entry.starts_with(b"160000 "));
+    let has_sparse_or_split = sparse.trim() == "true" || !split.trim().is_empty();
+    let has_hidden_flags = flags.split(|byte| *byte == 0).any(|entry| {
+        entry
+            .first()
+            .is_some_and(|flag| flag.is_ascii_lowercase() || *flag == b'S')
+    });
+    let has_git_locks =
+        git_path(repo, "index.lock")?.exists() || git_path(repo, "HEAD.lock")?.exists();
+
+    let evaluate_restriction = |include_dirty: bool| -> Option<String> {
+        if has_stash_record {
+            Some("Revisa la recuperación desde Stash antes de gestionar ramas.")
+        } else if has_replay_record {
+            Some("Recupera la operación de commit o revisa su registro desde Operaciones de commit antes de gestionar ramas.")
+        } else if has_active_conflict_or_op {
+            Some("Termina la operación Git o resuelve los conflictos antes de gestionar ramas.")
+        } else if include_dirty && pending_changes > 0 {
+            Some("Guarda tus cambios en un commit antes de gestionar ramas. Incluye los archivos sin seguimiento.")
+        } else if changes.head.is_none() {
+            Some("Crea el primer commit antes de gestionar ramas.")
+        } else if worktree_unsupported {
+            Some("La gestión de ramas con worktrees enlazados o directorios Git externos todavía no está disponible.")
+        } else if has_submodules {
+            Some("La gestión de ramas con submódulos todavía no está disponible.")
+        } else if has_sparse_or_split {
+            Some("La gestión de ramas con sparse checkout o split index todavía no está disponible.")
+        } else if has_hidden_flags {
+            Some("Revisa las marcas assume-unchanged o skip-worktree desde Git antes de gestionar ramas; pueden ocultar cambios locales.")
+        } else if has_git_locks {
+            Some("Git está ocupado. No se elimina ningún lock existente.")
+        } else {
+            None
+        }
+        .map(String::from)
+    };
+    let restriction = evaluate_restriction(true);
+    let hard_restriction = evaluate_restriction(false);
     let mut digest = Sha256::new();
     for field in [
         &changes.token,
@@ -132,6 +174,10 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
         head: changes.head,
         branches,
         restriction,
+        hard_restriction,
+        pending_changes,
+        tracked_changes,
+        untracked_changes,
     })
 }
 fn valid_name(repo: &Repository, name: &str) -> Result<()> {

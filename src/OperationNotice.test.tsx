@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import OperationNotice, { type OperationResult } from "./OperationNotice";
-afterEach(cleanup);
+afterEach(() => {
+  vi.useRealTimers();
+  cleanup();
+});
 const result: OperationResult = {
   id: "one",
   status: "confirmed",
@@ -54,4 +63,89 @@ it("el progreso no puede descartarse mientras la operación sigue pendiente", ()
   );
   expect(screen.getByRole("status")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
+});
+it("oculta automáticamente avisos confirmados y pausa el temporizador al pasar el cursor o enfocar", () => {
+  vi.useFakeTimers();
+  const onClose = vi.fn();
+  render(
+    <OperationNotice result={result} autoHideMs={4000} onClose={onClose} />,
+  );
+
+  act(() => {
+    vi.advanceTimersByTime(2500);
+  });
+  expect(onClose).not.toHaveBeenCalled();
+
+  const noticeEl = screen.getByRole("status");
+  fireEvent.mouseEnter(noticeEl);
+  act(() => {
+    vi.advanceTimersByTime(5000);
+  });
+  expect(onClose).not.toHaveBeenCalled();
+
+  fireEvent.mouseLeave(noticeEl);
+  act(() => {
+    vi.advanceTimersByTime(1400);
+  });
+  expect(onClose).not.toHaveBeenCalled();
+
+  act(() => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(onClose).toHaveBeenCalledOnce();
+});
+it("nunca auto-oculta errores, advertencias ni progreso", () => {
+  vi.useFakeTimers();
+  const onClose = vi.fn();
+  render(
+    <>
+      <OperationNotice
+        result={{ ...result, id: "e1", status: "error", title: "Error" }}
+        autoHideMs={4000}
+        onClose={onClose}
+      />
+      <OperationNotice
+        result={{ ...result, id: "w1", status: "warning", title: "Aviso" }}
+        autoHideMs={4000}
+        onClose={onClose}
+      />
+      <OperationNotice
+        result={{ ...result, id: "p1", status: "progress", title: "Progreso" }}
+        autoHideMs={4000}
+        onClose={onClose}
+      />
+    </>,
+  );
+
+  act(() => {
+    vi.advanceTimersByTime(15000);
+  });
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it("muestra tiempo transcurrido y mensaje orientativo en operaciones largas en progreso", () => {
+  vi.useFakeTimers();
+  render(
+    <OperationNotice
+      result={{
+        ...result,
+        id: "slow-fetch",
+        status: "progress",
+        title: "Fetch en curso",
+      }}
+      onClose={vi.fn()}
+    />,
+  );
+  expect(screen.queryByText(/Operación grande o de red en curso/)).toBeNull();
+
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(screen.getByText("3s")).toBeTruthy();
+
+  act(() => {
+    vi.advanceTimersByTime(3000);
+  });
+  expect(screen.getByText("6s")).toBeTruthy();
+  expect(screen.getByText(/Operación grande o de red en curso/)).toBeTruthy();
 });

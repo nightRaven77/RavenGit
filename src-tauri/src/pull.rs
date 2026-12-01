@@ -1,7 +1,7 @@
 use crate::{
     branches,
     git::{self, GitError, Repository, Result},
-    merge, remotes,
+    merge, remotes, stash,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -26,6 +26,23 @@ pub struct Options {
     pub remote_branch: Option<String>,
     pub url: Option<String>,
     pub restriction: Option<String>,
+    pub integration_restriction: Option<String>,
+    pub pending_changes: usize,
+    pub tracked_changes: usize,
+    pub untracked_changes: usize,
+    pub can_stash_and_pull: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashIntegrateOutcome {
+    pub message: String,
+    pub warning: Option<String>,
+    pub stash_hash: Option<String>,
+    pub stash_restored: bool,
+    pub stash_preserved: bool,
+    pub merge_pending: bool,
+    pub conflicts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -37,6 +54,7 @@ pub struct Preview {
     pub url: String,
     pub fetched_at: u64,
     pub merge: merge::Preview,
+    pub tags_warning: Option<String>,
 }
 
 pub struct Plan {
@@ -87,6 +105,11 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
             remote_branch: None,
             url: None,
             restriction: None,
+            integration_restriction: None,
+            pending_changes: 0,
+            tracked_changes: 0,
+            untracked_changes: 0,
+            can_stash_and_pull: false,
         });
     }
     let branches = branches::read(repo, true)?;
@@ -125,12 +148,24 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
     let selected = remote
         .as_ref()
         .and_then(|name| remotes.remotes.iter().find(|remote| remote.name == *name));
-    let restriction = branches.restriction.or_else(|| {
+    let pending_changes = branches.pending_changes;
+    let tracked_changes = branches.tracked_changes;
+    let untracked_changes = branches.untracked_changes;
+    let dirty_restriction = branches.restriction;
+    let restriction = branches.hard_restriction.or_else(|| {
         if branch.is_none() { Some("Cambia a una rama local antes de usar Pull.".into()) }
         else if remote.as_deref() == Some(".") || remote_branch.is_none() || selected.is_none() { Some("Configura un único upstream remoto para la rama desde Git. Pull no elige origin ni otro destino por ti.".into()) }
         else if selected.is_some_and(|remote| !remote.editable || !remote.fetch_allowed) { Some("El remoto tiene configuración avanzada, heredada o restringida. Revísalo desde Git.".into()) }
         else { None }
     });
+    let integration_restriction = if restriction.is_none() && pending_changes > 0 {
+        Some(dirty_restriction.unwrap_or_else(|| {
+            "Guarda tus cambios en un commit o usa Stash antes de integrar Pull.".into()
+        }))
+    } else {
+        None
+    };
+    let can_stash_and_pull = restriction.is_none() && pending_changes > 0;
     Ok(Options {
         branch_token: branches.token,
         config_token: config.bytes,
@@ -141,6 +176,11 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
         remote_branch,
         url: selected.and_then(|remote| remote.fetch_urls.first().cloned()),
         restriction,
+        integration_restriction,
+        pending_changes,
+        tracked_changes,
+        untracked_changes,
+        can_stash_and_pull,
     })
 }
 
@@ -176,7 +216,17 @@ fn checked(repo: &Repository, token: &str, trusted: bool) -> Result<Options> {
     Ok(state)
 }
 
+#[allow(dead_code)]
 pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
+    preview_with_options(repo, token, false, trusted)
+}
+
+pub fn preview_with_options(
+    repo: &Repository,
+    token: &str,
+    include_tags: bool,
+    trusted: bool,
+) -> Result<Plan> {
     let state = checked(repo, token, trusted)?;
     merge::supported(repo)?;
     let remote = state
@@ -228,6 +278,11 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
             "Fetch no se confirmó. La rama puede no existir o fallar el acceso. No se integra la referencia antigua; actualiza antes de repetir.",
         ));
     }
+    let tags_warning = if include_tags {
+        remotes::fetch_new_tags_safely(repo, remote)?
+    } else {
+        None
+    };
     let after = options(repo, true)?;
     if after.branch_token != state.branch_token
         || after.config_token != state.config_token
@@ -249,7 +304,7 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
     .trim()
     .to_string();
     let local = branches::read(repo, true)?;
-    let merge = merge::preview_target(repo, &local.token, &reference, &hash, true)?;
+    let merge = merge::preview_target_allowing_dirty(repo, &local.token, &reference, &hash, true)?;
     let latest = options(repo, true)?;
     if latest.token != after.token {
         return Err(error(
@@ -274,6 +329,7 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
             url: state.url.unwrap_or_default(),
             fetched_at,
             merge,
+            tags_warning,
         },
         options_token: after.token,
         tracking_ref: reference,
@@ -281,7 +337,10 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
 }
 
 pub fn integrate(repo: &Repository, plan: Plan, trusted: bool) -> Result<merge::Outcome> {
-    checked(repo, &plan.options_token, trusted)?;
+    let state = checked(repo, &plan.options_token, trusted)?;
+    if let Some(reason) = &state.integration_restriction {
+        return Err(GitError::new("PULL_RESTRICTED", reason.clone()));
+    }
     let hash = git::text(
         &repo.path,
         &[
@@ -306,6 +365,193 @@ pub fn integrate(repo: &Repository, plan: Plan, trusted: bool) -> Result<merge::
         },
         trusted,
     )
+}
+
+pub fn integrate_with_stash(
+    repo: &Repository,
+    plan: Plan,
+    include_untracked: bool,
+    trusted: bool,
+) -> Result<StashIntegrateOutcome> {
+    let state = checked(repo, &plan.options_token, trusted)?;
+    if state.pending_changes == 0 {
+        let outcome = integrate(repo, plan, trusted)?;
+        return Ok(StashIntegrateOutcome {
+            message: outcome.message,
+            warning: outcome.warning,
+            stash_hash: None,
+            stash_restored: false,
+            stash_preserved: false,
+            merge_pending: false,
+            conflicts: vec![],
+        });
+    }
+    if plan.view.merge.relation == "upToDate" {
+        return Err(error(
+            "PULL_UP_TO_DATE",
+            "La rama local ya contiene estos commits; no hay cambios por integrar.",
+        ));
+    }
+    if plan.view.merge.shallow {
+        return Err(error(
+            "PULL_SHALLOW",
+            "Este repositorio es superficial (shallow); revisa la integración desde Git.",
+        ));
+    }
+    if !include_untracked && state.untracked_changes > 0 {
+        return Err(error(
+            "PULL_UNTRACKED",
+            "Hay archivos sin seguimiento en el repositorio. Activa «Incluir archivos sin seguimiento» o muévelos desde Cambios antes de integrar Pull.",
+        ));
+    }
+    let hash = git::text(
+        &repo.path,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", plan.tracking_ref),
+        ],
+    )?;
+    if hash.trim() != plan.view.merge.source_hash {
+        return Err(error(
+            "STALE",
+            "La referencia remota cambió. Vuelve a revisar Pull.",
+        ));
+    }
+    let previous_stash = stash::latest_hash(repo)?;
+    let stash_message = format!(
+        "ravengit: pull {}/{}",
+        plan.view.remote, plan.view.remote_branch
+    );
+    let stash_plan = stash::preview(
+        repo,
+        stash::Action::Save {
+            message: stash_message,
+            untracked: include_untracked,
+        },
+        trusted,
+    )?;
+    stash::execute(repo, stash_plan, trusted)?;
+    let created_stash = stash::latest_hash(repo)?
+        .filter(|hash| Some(hash) != previous_stash.as_ref())
+        .ok_or_else(|| {
+            error(
+                "PULL_STASH",
+                "No se pudo confirmar el stash creado antes de integrar Pull.",
+            )
+        })?;
+    let clean_local = match branches::read(repo, true) {
+        Ok(local) => local,
+        Err(err) => {
+            let _ = stash::apply_saved(repo, &created_stash);
+            return Err(err);
+        }
+    };
+    if let Some(reason) = clean_local.restriction {
+        let _ = stash::apply_saved(repo, &created_stash);
+        return Err(error("PULL_RESTRICTED", &reason));
+    }
+    if clean_local.head.as_deref() != Some(plan.view.merge.destination_hash.as_str())
+        || clean_local.current.as_deref() != Some(plan.view.merge.destination.as_str())
+    {
+        let _ = stash::apply_saved(repo, &created_stash);
+        return Err(error(
+            "STALE",
+            "La rama o HEAD cambiaron mientras se preparaba Stash. Revisa Cambios y Stash antes de repetir.",
+        ));
+    }
+    let tracking_after = git::text(
+        &repo.path,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", plan.tracking_ref),
+        ],
+    )?;
+    if tracking_after.trim() != plan.view.merge.source_hash {
+        let _ = stash::apply_saved(repo, &created_stash);
+        return Err(error(
+            "STALE",
+            "La referencia remota cambió mientras se preparaba Stash. Revisa Pull de nuevo.",
+        ));
+    }
+    let outcome = match merge::edit(
+        repo,
+        &clean_local.token,
+        merge::Edit::Reviewed {
+            source: plan.tracking_ref,
+            source_hash: plan.view.merge.source_hash,
+            destination_hash: plan.view.merge.destination_hash,
+        },
+        trusted,
+    ) {
+        Ok(outcome) => outcome,
+        Err(merge_err) => {
+            let restored =
+                stash::apply_saved(repo, &created_stash).is_ok_and(|applied| applied.restored);
+            let suffix = if restored {
+                "Tus cambios locales se restauraron automáticamente."
+            } else {
+                "Tus cambios locales siguen guardados a salvo en Stash."
+            };
+            return Err(GitError::new(
+                merge_err.code,
+                format!("{} {suffix}", merge_err.message),
+            ));
+        }
+    };
+    if let Some(pending_merge) = merge::read(repo, true)? {
+        return Ok(StashIntegrateOutcome {
+            message: outcome.message,
+            warning: Some(
+                "Pull inició un merge pendiente. Tus cambios locales quedaron guardados a salvo en Stash; completa o aborta el merge en Ramas y luego restaura tu Stash."
+                    .into(),
+            ),
+            stash_hash: Some(created_stash),
+            stash_restored: false,
+            stash_preserved: true,
+            merge_pending: true,
+            conflicts: pending_merge.conflicts,
+        });
+    }
+    match stash::apply_saved(repo, &created_stash) {
+        Ok(applied) if applied.restored => Ok(StashIntegrateOutcome {
+            message: format!(
+                "{} Tus cambios locales se restauraron desde Stash.",
+                outcome.message
+            ),
+            warning: outcome.warning,
+            stash_hash: Some(created_stash),
+            stash_restored: true,
+            stash_preserved: applied.preserved,
+            merge_pending: false,
+            conflicts: vec![],
+        }),
+        Ok(applied) => Ok(StashIntegrateOutcome {
+            message: outcome.message,
+            warning: Some(
+                "Pull se integró, pero al restaurar tus cambios surgieron conflictos o archivos incompatibles. Tu copia sigue intacta en Stash; revisa Cambios o abre Stash."
+                    .into(),
+            ),
+            stash_hash: Some(created_stash),
+            stash_restored: false,
+            stash_preserved: applied.preserved,
+            merge_pending: false,
+            conflicts: applied.conflicts,
+        }),
+        Err(apply_err) => Ok(StashIntegrateOutcome {
+            message: outcome.message,
+            warning: Some(format!(
+                "Pull se integró, pero no se pudo restaurar el Stash automáticamente ({}). Tus cambios siguen guardados a salvo en Stash.",
+                apply_err.message
+            )),
+            stash_hash: Some(created_stash),
+            stash_restored: false,
+            stash_preserved: true,
+            merge_pending: false,
+            conflicts: vec![],
+        }),
+    }
 }
 
 #[cfg(test)]
@@ -592,5 +838,159 @@ mod tests {
                 .relation,
             "diverged"
         );
+    }
+
+    #[test]
+    fn pull_fetch_preview_allows_dirty_and_untracked_while_direct_integrate_blocks() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repo.path.join("archivo ü.txt"), "dirty\n").unwrap();
+        fs::write(
+            fixture.repo.path.join("nuevo-sin-seguimiento.txt"),
+            "draft\n",
+        )
+        .unwrap();
+
+        let state = options(&fixture.repo, true).unwrap();
+        assert!(state.restriction.is_none());
+        assert!(state.integration_restriction.is_some());
+        assert_eq!(state.pending_changes, 2);
+        assert_eq!(state.tracked_changes, 1);
+        assert_eq!(state.untracked_changes, 1);
+        assert!(state.can_stash_and_pull);
+
+        let plan = preview(&fixture.repo, &state.token, true).unwrap();
+        assert_eq!(plan.view.merge.relation, "fastForward");
+        assert_eq!(plan.view.merge.incoming, 1);
+
+        let err = integrate(&fixture.repo, plan, true).unwrap_err();
+        assert_eq!(err.code, "PULL_RESTRICTED");
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("archivo ü.txt")).unwrap(),
+            "dirty\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("nuevo-sin-seguimiento.txt")).unwrap(),
+            "draft\n"
+        );
+    }
+
+    #[test]
+    fn pull_integrate_with_stash_restores_tracked_untracked_and_keeps_ignored() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repo.path.join(".gitignore"), "ignored.log\n").unwrap();
+        fs::write(fixture.repo.path.join("local.txt"), "initial\n").unwrap();
+        git(&fixture.repo.path, &["add", "--all"]);
+        git(&fixture.repo.path, &["commit", "-m", "shared base"]);
+        let shared_base = git(&fixture.repo.path, &["rev-parse", "HEAD"]);
+        git(
+            &fixture.repo.path,
+            &["push", "--force", "equipo", "HEAD:refs/heads/main"],
+        );
+        git(&fixture.repo.path, &["switch", "-c", "upstream-work"]);
+        fs::write(fixture.repo.path.join("remote-only.txt"), "from server\n").unwrap();
+        git(&fixture.repo.path, &["add", "--all"]);
+        git(&fixture.repo.path, &["commit", "-m", "upstream commit"]);
+        let upstream_head = git(&fixture.repo.path, &["rev-parse", "HEAD"]);
+        git(
+            &fixture.repo.path,
+            &["push", "equipo", "HEAD:refs/heads/main"],
+        );
+        git(&fixture.repo.path, &["switch", "main"]);
+        git(
+            &fixture.repo.path,
+            &["update-ref", "refs/remotes/equipo/main", &shared_base],
+        );
+
+        fs::write(fixture.repo.path.join("local.txt"), "edited locally\n").unwrap();
+        fs::write(fixture.repo.path.join("untracked.txt"), "new local\n").unwrap();
+        fs::write(fixture.repo.path.join("ignored.log"), "keep ignored\n").unwrap();
+
+        let state = options(&fixture.repo, true).unwrap();
+        assert_eq!(state.tracked_changes, 1);
+        assert_eq!(state.untracked_changes, 1);
+        let plan = preview(&fixture.repo, &state.token, true).unwrap();
+        let outcome = integrate_with_stash(&fixture.repo, plan, true, true).unwrap();
+
+        assert!(outcome.stash_restored);
+        assert!(!outcome.stash_preserved);
+        assert!(!outcome.merge_pending);
+        assert!(outcome.conflicts.is_empty());
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "HEAD"]),
+            upstream_head
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("remote-only.txt")).unwrap(),
+            "from server\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("local.txt")).unwrap(),
+            "edited locally\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("untracked.txt")).unwrap(),
+            "new local\n"
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("ignored.log")).unwrap(),
+            "keep ignored\n"
+        );
+    }
+
+    #[test]
+    fn pull_integrate_with_stash_rejects_untracked_when_option_disabled() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repo.path.join("untracked.txt"), "untracked\n").unwrap();
+
+        let plan = fixture.plan();
+        let err = integrate_with_stash(&fixture.repo, plan, false, true).unwrap_err();
+        assert_eq!(err.code, "PULL_UNTRACKED");
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "HEAD"]),
+            fixture.base
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.repo.path.join("untracked.txt")).unwrap(),
+            "untracked\n"
+        );
+    }
+
+    #[test]
+    fn pull_integrate_with_stash_preserves_stash_on_restore_conflict() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repo.path.join("archivo ü.txt"), "local-conflict\n").unwrap();
+
+        let plan = fixture.plan();
+        let outcome = integrate_with_stash(&fixture.repo, plan, true, true).unwrap();
+
+        assert!(!outcome.stash_restored);
+        assert!(outcome.stash_preserved);
+        assert!(!outcome.merge_pending);
+        assert!(outcome.warning.is_some());
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "HEAD"]),
+            fixture.incoming
+        );
+        assert!(!git(&fixture.repo.path, &["stash", "list"]).is_empty());
+    }
+
+    #[test]
+    fn pull_integrate_with_stash_preserves_stash_when_diverged_merge_pending() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repo.path.join("archivo ü.txt"), "local-commit\n").unwrap();
+        git(&fixture.repo.path, &["add", "--all"]);
+        git(&fixture.repo.path, &["commit", "-m", "local diverged"]);
+        fs::write(fixture.repo.path.join("notes.txt"), "work in progress\n").unwrap();
+
+        let plan = fixture.plan();
+        assert_eq!(plan.view.merge.relation, "diverged");
+        let outcome = integrate_with_stash(&fixture.repo, plan, true, true).unwrap();
+
+        assert!(!outcome.stash_restored);
+        assert!(outcome.stash_preserved);
+        assert!(outcome.merge_pending);
+        assert_eq!(outcome.conflicts, ["archivo ü.txt"]);
+        assert!(merge::read(&fixture.repo, true).unwrap().is_some());
+        assert!(!git(&fixture.repo.path, &["stash", "list"]).is_empty());
     }
 }

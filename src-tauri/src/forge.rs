@@ -58,6 +58,28 @@ pub struct PullRequestsOutcome {
     pub fetched_at: u64,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueItem {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub author: String,
+    pub labels: Vec<String>,
+    pub url: String,
+    pub updated_at: String,
+    pub suggested_branch: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuesOutcome {
+    pub provider: ForgeProvider,
+    pub repo_slug: String,
+    pub items: Vec<IssueItem>,
+    pub fetched_at: u64,
+}
+
 fn provider_for_host(host: &str) -> Option<ForgeProvider> {
     let lower = host.to_ascii_lowercase();
     if lower == "github.com" || lower.ends_with(".github.com") || lower.contains("github") {
@@ -606,6 +628,239 @@ pub fn fetch_pull_requests(repo: &Repository, trusted: bool) -> Result<PullReque
     })
 }
 
+fn ascii_slug_char(ch: char) -> Option<char> {
+    let lower = ch.to_ascii_lowercase();
+    if lower.is_ascii_alphanumeric() {
+        return Some(lower);
+    }
+    match lower {
+        'á' | 'à' | 'ä' | 'â' | 'ã' => Some('a'),
+        'é' | 'è' | 'ë' | 'ê' => Some('e'),
+        'í' | 'ì' | 'ï' | 'î' => Some('i'),
+        'ó' | 'ò' | 'ö' | 'ô' | 'õ' => Some('o'),
+        'ú' | 'ù' | 'ü' | 'û' => Some('u'),
+        'ñ' => Some('n'),
+        _ => None,
+    }
+}
+
+pub fn suggest_branch_name(number: u64, title: &str, labels: &[String]) -> String {
+    let prefix = if labels.iter().any(|l| {
+        let low = l.to_ascii_lowercase();
+        low.contains("bug") || low.contains("fix") || low.contains("hotfix")
+    }) {
+        "fix"
+    } else if labels.iter().any(|l| {
+        let low = l.to_ascii_lowercase();
+        low.contains("feat") || low.contains("enhancement")
+    }) {
+        "feat"
+    } else {
+        "issue"
+    };
+
+    let mut slug = String::new();
+    let mut prev_dash = true;
+    for ch in title.chars() {
+        if let Some(c) = ascii_slug_char(ch) {
+            slug.push(c);
+            prev_dash = false;
+            if slug.len() >= 42 {
+                break;
+            }
+        } else if !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let clean_slug = slug.trim_matches('-');
+    if clean_slug.is_empty() {
+        format!("{prefix}/{number}")
+    } else {
+        format!("{prefix}/{number}-{clean_slug}")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhLabel {
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GhIssueRow {
+    number: u64,
+    title: String,
+    #[serde(default)]
+    state: String,
+    url: String,
+    author: Option<GhAuthor>,
+    #[serde(default)]
+    labels: Vec<GhLabel>,
+    #[serde(default)]
+    updated_at: String,
+}
+
+pub fn parse_gh_issues_json(bytes: &[u8], expected_host: &str) -> Result<Vec<IssueItem>> {
+    let rows: Vec<GhIssueRow> = serde_json::from_slice(bytes).map_err(|_| {
+        GitError::new(
+            "FORGE_PARSE",
+            "La respuesta JSON de GitHub CLI (gh) para incidencias no tuvo el formato esperado.",
+        )
+    })?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let safe_url = validate_forge_url(&row.url, expected_host)?;
+        let author = row
+            .author
+            .and_then(|a| a.login.or(a.name))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "autor".into());
+        let labels: Vec<String> = row.labels.into_iter().map(|l| l.name).collect();
+        let suggested_branch = suggest_branch_name(row.number, &row.title, &labels);
+        items.push(IssueItem {
+            number: row.number,
+            title: row.title,
+            state: if row.state.trim().is_empty() {
+                "open".into()
+            } else {
+                row.state.to_ascii_lowercase()
+            },
+            author,
+            labels,
+            url: safe_url,
+            updated_at: row.updated_at,
+            suggested_branch,
+        });
+    }
+    Ok(items)
+}
+
+#[derive(Deserialize)]
+struct GlabIssueRow {
+    iid: u64,
+    title: String,
+    #[serde(default)]
+    state: String,
+    web_url: String,
+    author: Option<GlabAuthor>,
+    #[serde(default)]
+    labels: Vec<String>,
+    #[serde(default)]
+    updated_at: String,
+}
+
+pub fn parse_glab_issues_json(bytes: &[u8], expected_host: &str) -> Result<Vec<IssueItem>> {
+    let rows: Vec<GlabIssueRow> = serde_json::from_slice(bytes).map_err(|_| {
+        GitError::new(
+            "FORGE_PARSE",
+            "La respuesta JSON de GitLab CLI (glab) para incidencias no tuvo el formato esperado.",
+        )
+    })?;
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let safe_url = validate_forge_url(&row.web_url, expected_host)?;
+        let author = row
+            .author
+            .and_then(|a| a.username.or(a.name))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "autor".into());
+        let suggested_branch = suggest_branch_name(row.iid, &row.title, &row.labels);
+        items.push(IssueItem {
+            number: row.iid,
+            title: row.title,
+            state: if row.state.trim().is_empty() {
+                "opened".into()
+            } else {
+                row.state.to_ascii_lowercase()
+            },
+            author,
+            labels: row.labels,
+            url: safe_url,
+            updated_at: row.updated_at,
+            suggested_branch,
+        });
+    }
+    Ok(items)
+}
+
+/// Explicitly queries open issues via the local gh/glab CLI when requested by the user.
+pub fn fetch_issues(repo: &Repository, trusted: bool) -> Result<IssuesOutcome> {
+    if !trusted {
+        return Err(GitError::new(
+            "UNTRUSTED",
+            "Autoriza el repositorio antes de consultar incidencias.",
+        ));
+    }
+    let info = inspect(repo, true)?;
+    let (Some(provider), Some(slug), Some(host)) = (info.provider, info.repo_slug, info.host)
+    else {
+        return Err(GitError::new(
+            "FORGE_UNSUPPORTED",
+            "No se detectó un remoto compatible con GitHub o GitLab en este repositorio.",
+        ));
+    };
+    let cli = match provider {
+        ForgeProvider::Github => "gh",
+        ForgeProvider::Gitlab => "glab",
+    };
+    let Some(cli_path) = find_cli(cli) else {
+        return Err(GitError::new(
+            "FORGE_CLI_MISSING",
+            format!(
+                "No se detectó «{cli}» en el sistema. Instálalo e inicia sesión para consultar incidencias."
+            ),
+        ));
+    };
+
+    let mut cmd = Command::new(cli_path);
+    cmd.current_dir(&repo.path)
+        .env("NO_COLOR", "1")
+        .env("GIT_TERMINAL_PROMPT", "0");
+
+    match provider {
+        ForgeProvider::Github => {
+            cmd.env("GH_PROMPT_DISABLED", "1").args([
+                "issue",
+                "list",
+                "--repo",
+                &slug,
+                "--state",
+                "open",
+                "--limit",
+                "30",
+                "--json",
+                "number,title,state,author,labels,url,updatedAt",
+            ]);
+        }
+        ForgeProvider::Gitlab => {
+            cmd.args(["issue", "list", "--per-page", "30", "--output", "json"]);
+        }
+    }
+
+    let (stdout, stderr, ok) = run_bounded_cli(cmd)?;
+    if !ok {
+        return Err(map_cli_error(provider, &stderr));
+    }
+
+    let items = match provider {
+        ForgeProvider::Github => parse_gh_issues_json(&stdout, &host)?,
+        ForgeProvider::Gitlab => parse_glab_issues_json(&stdout, &host)?,
+    };
+    let fetched_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    Ok(IssuesOutcome {
+        provider,
+        repo_slug: slug,
+        items,
+        fetched_at,
+    })
+}
+
 /// Validates and opens an https:// forge URL using explicit OS launcher argv (no shell).
 pub fn open_url(repo: &Repository, raw_url: &str, trusted: bool) -> Result<String> {
     if !trusted {
@@ -778,6 +1033,53 @@ mod tests {
         assert_eq!(
             fetch_pull_requests(&repo, false).unwrap_err().code,
             "UNTRUSTED"
+        );
+        assert_eq!(fetch_issues(&repo, false).unwrap_err().code, "UNTRUSTED");
+    }
+
+    #[test]
+    fn parses_gh_and_glab_issues_and_generates_safe_branch_names() {
+        assert_eq!(
+            suggest_branch_name(42, "Corregir sesión expirada!", &["bug".into()]),
+            "fix/42-corregir-sesion-expirada"
+        );
+        assert_eq!(
+            suggest_branch_name(15, "Nueva barra lateral", &["enhancement".into()]),
+            "feat/15-nueva-barra-lateral"
+        );
+
+        let gh_issues = r#"[
+            {
+                "number": 42,
+                "title": "Fallo en menú rápido",
+                "state": "OPEN",
+                "url": "https://github.com/org/repo/issues/42",
+                "author": { "login": "erick" },
+                "labels": [{ "name": "bug" }],
+                "updatedAt": "2026-11-28T10:00:00Z"
+            }
+        ]"#
+        .as_bytes();
+        let parsed_gh = parse_gh_issues_json(gh_issues, "github.com").unwrap();
+        assert_eq!(parsed_gh.len(), 1);
+        assert_eq!(parsed_gh[0].suggested_branch, "fix/42-fallo-en-menu-rapido");
+
+        let glab_issues = br#"[
+            {
+                "iid": 9,
+                "title": "Soporte de etiquetas",
+                "state": "opened",
+                "web_url": "https://gitlab.com/org/repo/-/issues/9",
+                "author": { "username": "ana" },
+                "labels": ["feature"],
+                "updated_at": "2026-11-28T11:00:00Z"
+            }
+        ]"#;
+        let parsed_glab = parse_glab_issues_json(glab_issues, "gitlab.com").unwrap();
+        assert_eq!(parsed_glab.len(), 1);
+        assert_eq!(
+            parsed_glab[0].suggested_branch,
+            "feat/9-soporte-de-etiquetas"
         );
     }
 }

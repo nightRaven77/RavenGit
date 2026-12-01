@@ -203,4 +203,73 @@ describe("RestoreDialog", () => {
     });
     expect(confirmBtn).toHaveProperty("disabled", true);
   });
+
+  it("soporta modo lote para deshacer cambios de varios archivos", async () => {
+    api.mockImplementation(async (cmd) => {
+      if (cmd === "preview_worktree_restore_batch") {
+        return {
+          token: "batch-token",
+          items: [
+            {
+              path: "uno.txt",
+              untracked: false,
+              deleted: false,
+              summary: "Restaurar a versión del índice",
+            },
+            {
+              path: "nuevo.txt",
+              untracked: true,
+              deleted: false,
+              summary: "Descartar archivo nuevo (con respaldo)",
+            },
+          ],
+        };
+      }
+      if (cmd === "confirm_worktree_restore_batch") {
+        return {
+          result: { commitHash: null, changes: null, warning: null },
+          count: 2,
+          message: "Se deshicieron los cambios de 2 archivos (con respaldo).",
+        };
+      }
+      return null;
+    });
+
+    const onRestored = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    render(
+      <RestoreDialog
+        repoId="repo-1"
+        path=""
+        paths={["uno.txt", "nuevo.txt"]}
+        isRedo={false}
+        onClose={onClose}
+        onLock={vi.fn()}
+        onRestored={onRestored}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("uno.txt")).toBeTruthy();
+      expect(screen.getByText("nuevo.txt")).toBeTruthy();
+    });
+
+    await userEvent.click(
+      screen.getByRole("checkbox", {
+        name: /Confirmo deshacer los cambios de 2 archivos/,
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Confirmar deshacer selección" }),
+    );
+
+    await waitFor(() => {
+      expect(api).toHaveBeenCalledWith("confirm_worktree_restore_batch", {
+        id: "repo-1",
+        token: "batch-token",
+      });
+    });
+    expect(onRestored).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });

@@ -1,9 +1,24 @@
-import { useEffect, useMemo, useState } from "react";
-import { LockClosedIcon, OpenInNewWindowIcon } from "@radix-ui/react-icons";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircledIcon,
+  CodeIcon,
+  CommitIcon,
+  CounterClockwiseClockIcon,
+  CubeIcon,
+  DownloadIcon,
+  LockClosedIcon,
+  OpenInNewWindowIcon,
+  PlusCircledIcon,
+  PlusIcon,
+  ReloadIcon,
+  ResetIcon,
+  UploadIcon,
+} from "@radix-ui/react-icons";
 import {
   AnimBranchIcon,
   AnimChangesIcon,
   AnimHistoryIcon,
+  AnimLibraryIcon,
   AnimRemoteIcon,
   AnimSearchIcon,
   AnimSyncIcon,
@@ -48,15 +63,15 @@ export interface SidebarProps {
   onOpenTagPublication: () => void;
   onOpenReplay: () => void;
   onOpenWorktrees: () => void;
-  onOpenActivity: () => void;
-  onOpenAppearance: () => void;
+  onOpenActivity?: () => void;
+  onOpenAppearance?: () => void;
   onOpenSnapshots: () => void;
   onOpenLfsSubmodules: () => void;
   onOpenPullRequests?: () => void;
   prCount?: number;
   onOpenUndo: (direction: "undo" | "redo") => void;
-  onOpenEnvironment: () => void;
-  onOpenShortcuts: () => void;
+  onOpenEnvironment?: () => void;
+  onOpenShortcuts?: () => void;
   onOpenQuickGuide?: () => void;
   onJumpToHash: (hash: string) => void;
   onOpenRefContextMenu: (refItem: GitRef, x: number, y: number) => void;
@@ -92,25 +107,75 @@ export default function Sidebar({
   onOpenTagPublication,
   onOpenReplay,
   onOpenWorktrees,
-  onOpenActivity,
-  onOpenAppearance,
   onOpenSnapshots,
   onOpenLfsSubmodules,
   onOpenPullRequests,
   prCount = 0,
   onOpenUndo,
-  onOpenEnvironment,
-  onOpenShortcuts,
-  onOpenQuickGuide,
   onJumpToHash,
   onOpenRefContextMenu,
   onOpenRepositoryPath,
   onOpenWorktreeContextMenu,
 }: SidebarProps) {
   const [refFilter, setRefFilter] = useState("");
+  const [repoMenuOpen, setRepoMenuOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsPos, setToolsPos] = useState<{ top: number; left: number }>({
+    top: 180,
+    left: 214,
+  });
+  const repoMenuAnchorRef = useRef<HTMLDivElement | null>(null);
+  const repoMenuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
+
   useEffect(() => {
     setRefFilter("");
+    setRepoMenuOpen(false);
+    setToolsOpen(false);
   }, [repo?.id]);
+
+  useEffect(() => {
+    if (simpleMode || !repo) setToolsOpen(false);
+  }, [simpleMode, repo]);
+
+  useEffect(() => {
+    if (!repoMenuOpen && !toolsOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (
+        repoMenuOpen &&
+        repoMenuAnchorRef.current &&
+        !repoMenuAnchorRef.current.contains(target)
+      ) {
+        setRepoMenuOpen(false);
+      }
+      if (
+        toolsOpen &&
+        toolsPopoverRef.current &&
+        !toolsPopoverRef.current.contains(target) &&
+        !toolsTriggerRef.current?.contains(target)
+      ) {
+        setToolsOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (toolsOpen) {
+        setToolsOpen(false);
+        toolsTriggerRef.current?.focus();
+      } else if (repoMenuOpen) {
+        setRepoMenuOpen(false);
+        repoMenuTriggerRef.current?.focus();
+      }
+    };
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [repoMenuOpen, toolsOpen]);
 
   const normalizedFilter = useMemo(
     () =>
@@ -155,41 +220,83 @@ export default function Sidebar({
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-repo-controls">
-        <button
-          className="library-launcher"
-          onClick={onOpenLibrary}
-          disabled={busy || loadingMore || writing}
-        >
-          Repositorios <span aria-hidden="true">▾</span>
-        </button>
-        <div className="sidebar-quick-create">
+      <div className="sidebar-repo-header">
+        <div className="sidebar-repo-identity">
+          <div className="workspace-name">
+            <OpenInNewWindowIcon className="tone-green" aria-hidden="true" />
+            <span className="truncate">
+              {repo?.name ?? "Tu primer repositorio"}
+            </span>
+          </div>
+          {repo && (
+            <div className="repo-path" title={repo.path}>
+              {repo.path}
+            </div>
+          )}
+        </div>
+        <div className="sidebar-repo-menu-anchor" ref={repoMenuAnchorRef}>
           <button
-            className="button sidebar-create"
+            ref={repoMenuTriggerRef}
+            type="button"
+            className={`sidebar-repo-menu-btn${repoMenuOpen ? " active" : ""}`}
+            aria-label="Acciones de repositorio"
+            aria-haspopup="menu"
+            aria-expanded={repoMenuOpen}
             disabled={busy || loadingMore || writing}
-            onClick={() => onCreateRepo("initialize")}
+            title="Biblioteca, nuevo repositorio o clonar"
+            onClick={() => setRepoMenuOpen((open) => !open)}
           >
-            Nuevo repositorio…
+            <PlusIcon aria-hidden="true" />
           </button>
-          <button
-            className="button sidebar-create"
-            disabled={busy || loadingMore || writing}
-            onClick={() => onCreateRepo("clone")}
-          >
-            Clonar repositorio…
-          </button>
+          {repoMenuOpen && (
+            <div
+              className="sidebar-repo-popover"
+              role="menu"
+              aria-label="Acciones de repositorio"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRepoMenuOpen(false);
+                  onOpenLibrary();
+                }}
+              >
+                <span className="menu-item-icon tone-git" aria-hidden="true">
+                  <AnimLibraryIcon width={14} height={14} />
+                </span>
+                <span>Biblioteca de repositorios…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRepoMenuOpen(false);
+                  onCreateRepo("initialize");
+                }}
+              >
+                <span className="menu-item-icon tone-green" aria-hidden="true">
+                  <PlusCircledIcon />
+                </span>
+                <span>Nuevo repositorio…</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setRepoMenuOpen(false);
+                  onCreateRepo("clone");
+                }}
+              >
+                <span className="menu-item-icon tone-forge" aria-hidden="true">
+                  <DownloadIcon />
+                </span>
+                <span>Clonar repositorio…</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
-      <div className="section-label">ESPACIO LOCAL</div>
-      <div className="workspace-name">
-        <OpenInNewWindowIcon />
-        <span>{repo?.name ?? "Tu primer repositorio"}</span>
-      </div>
-      {repo && (
-        <div className="repo-path" title={repo.path}>
-          {repo.path}
-        </div>
-      )}
       <nav className="repo-navigation" aria-label="Vistas del repositorio">
         <button
           disabled={!repo || writing}
@@ -197,7 +304,9 @@ export default function Sidebar({
           className={view === "changes" ? "nav-active" : "nav-button"}
           onClick={() => onSelectView("changes")}
         >
-          <AnimChangesIcon width={14} height={14} />
+          <span className="menu-item-icon tone-amber" aria-hidden="true">
+            <AnimChangesIcon width={14} height={14} />
+          </span>
           Cambios
           {wip?.trusted && wip.total > 0 && <span>{wip.total}</span>}
         </button>
@@ -207,7 +316,9 @@ export default function Sidebar({
           className={view === "history" ? "nav-active" : "nav-button"}
           onClick={() => onSelectView("history")}
         >
-          <AnimHistoryIcon width={14} height={14} />
+          <span className="menu-item-icon tone-git" aria-hidden="true">
+            <AnimHistoryIcon width={14} height={14} />
+          </span>
           Historial<span>{commitsCount || "—"}</span>
         </button>
         <button
@@ -216,7 +327,9 @@ export default function Sidebar({
           className={syncing ? "nav-active" : "nav-button"}
           onClick={() => onGoSync(lastSyncView)}
         >
-          <AnimSyncIcon width={14} height={14} />
+          <span className="menu-item-icon tone-cyan" aria-hidden="true">
+            <AnimSyncIcon width={14} height={14} />
+          </span>
           Sincronizar
         </button>
       </nav>
@@ -231,14 +344,6 @@ export default function Sidebar({
               Deshacer operación…
             </button>
           )}
-          <button className="nav-button" onClick={onOpenShortcuts}>
-            Atajos de teclado…
-          </button>
-          {onOpenQuickGuide && (
-            <button className="nav-button" onClick={onOpenQuickGuide}>
-              Guía rápida…
-            </button>
-          )}
           {onToggleSimpleMode && (
             <button className="nav-button" onClick={onToggleSimpleMode}>
               Cambiar a Modo Completo
@@ -246,143 +351,318 @@ export default function Sidebar({
           )}
         </div>
       ) : (
-        <details
-          className="workspace-tools"
-          open={view === "branches" || undefined}
-        >
-          <summary>
-            <AnimToolsIcon width={13} height={13} />
-            Herramientas
-          </summary>
-          <nav
-            className="repo-navigation"
-            aria-label="Herramientas del repositorio"
+        <div className="workspace-tools-anchor">
+          <button
+            ref={toolsTriggerRef}
+            type="button"
+            className={`workspace-tools-trigger${toolsOpen ? " active" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={toolsOpen}
+            aria-controls={toolsOpen ? "workspace-tools-popover" : undefined}
+            disabled={!repo || writing}
+            onClick={() => {
+              if (!toolsOpen) {
+                const rect = toolsTriggerRef.current?.getBoundingClientRect();
+                if (rect) {
+                  const left = Math.min(
+                    rect.right + 8,
+                    Math.max(12, window.innerWidth - 296),
+                  );
+                  const top = Math.max(
+                    12,
+                    Math.min(
+                      rect.top - 12,
+                      Math.max(12, window.innerHeight - 440),
+                    ),
+                  );
+                  setToolsPos({ top, left });
+                }
+              }
+              setToolsOpen((open) => !open);
+            }}
           >
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={(event) => {
-                event.currentTarget.focus();
-                onOpenRestore();
-              }}
+            <span className="menu-item-icon tone-git" aria-hidden="true">
+              <AnimToolsIcon width={13} height={13} />
+            </span>
+            <span>Herramientas</span>
+            <span className="workspace-tools-caret" aria-hidden="true">
+              ▾
+            </span>
+          </button>
+          {toolsOpen && (
+            <div
+              id="workspace-tools-popover"
+              ref={toolsPopoverRef}
+              className="workspace-tools-popover"
+              role="menu"
+              aria-label="Herramientas del repositorio"
+              style={{ top: `${toolsPos.top}px`, left: `${toolsPos.left}px` }}
             >
-              Recuperar respaldo de conflicto…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo?.head || writing}
-              onClick={() => repo?.head && onOpenTagTarget(repo.head)}
-            >
-              Crear etiqueta…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={onOpenTagPublication}
-            >
-              Publicar etiqueta…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={onOpenReplay}
-            >
-              Operaciones de commit
-            </button>
-            <button
-              disabled={!repo || writing}
-              aria-current={view === "branches" ? "page" : undefined}
-              className={view === "branches" ? "nav-active" : "nav-button"}
-              onClick={() => onSelectView("branches")}
-            >
-              Ramas
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={onOpenWorktrees}
-            >
-              Worktrees…
-            </button>
-            <button
-              className="nav-button"
-              disabled={writing}
-              onClick={onOpenActivity}
-            >
-              Actividad y diagnóstico…
-            </button>
-            <button
-              className="nav-button"
-              disabled={writing}
-              onClick={onOpenAppearance}
-            >
-              Apariencia y colores…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={onOpenSnapshots}
-            >
-              Snapshots locales…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing}
-              onClick={onOpenLfsSubmodules}
-            >
-              Git LFS y Submódulos…
-            </button>
-            {onOpenPullRequests && (
-              <button
-                className="nav-button"
-                disabled={!repo || writing}
-                onClick={onOpenPullRequests}
-              >
-                Pull Requests / MRs…
-                {prCount > 0 && <span>{prCount}</span>}
-              </button>
-            )}
-            <button
-              className="nav-button"
-              disabled={!repo || writing || undoBusy || !undoState?.canUndo}
-              title={
-                undoState?.nextUndo
-                  ? `${undoState.nextUndo.label} (⌘Z)`
-                  : "Sin operaciones recientes para deshacer"
-              }
-              onClick={() => onOpenUndo("undo")}
-            >
-              Deshacer operación…
-            </button>
-            <button
-              className="nav-button"
-              disabled={!repo || writing || undoBusy || !undoState?.canRedo}
-              title={
-                undoState?.nextRedo
-                  ? `${undoState.nextRedo.label} (⇧⌘Z)`
-                  : "Sin operaciones para rehacer"
-              }
-              onClick={() => onOpenUndo("redo")}
-            >
-              Rehacer operación…
-            </button>
-            <button
-              className="nav-button"
-              disabled={writing}
-              onClick={onOpenEnvironment}
-            >
-              Entorno y motor Git…
-            </button>
-            <button className="nav-button" onClick={onOpenShortcuts}>
-              Atajos de teclado…
-            </button>
-            {onOpenQuickGuide && (
-              <button className="nav-button" onClick={onOpenQuickGuide}>
-                Guía rápida…
-              </button>
-            )}
-          </nav>
-        </details>
+              <div className="workspace-tools-header">
+                <span className="menu-item-icon tone-git" aria-hidden="true">
+                  <AnimToolsIcon width={13} height={13} />
+                </span>
+                <span>Herramientas Git</span>
+                <kbd className="workspace-tools-shortcut">ESC</kbd>
+              </div>
+
+              <div className="workspace-tools-group">
+                <div className="workspace-tools-group-title tone-git">
+                  OPERACIONES GIT
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`workspace-tools-item${view === "branches" ? " active" : ""}`}
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onSelectView("branches");
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-git"
+                      aria-hidden="true"
+                    >
+                      <AnimBranchIcon width={14} height={14} />
+                    </span>
+                    <span>Ramas</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo?.head || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    if (repo?.head) onOpenTagTarget(repo.head);
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-amber"
+                      aria-hidden="true"
+                    >
+                      <AnimTagIcon width={14} height={14} />
+                    </span>
+                    <span>Crear etiqueta…</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenTagPublication();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-amber"
+                      aria-hidden="true"
+                    >
+                      <UploadIcon />
+                    </span>
+                    <span>Publicar etiqueta…</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenReplay();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-green"
+                      aria-hidden="true"
+                    >
+                      <CommitIcon />
+                    </span>
+                    <span>Operaciones de commit</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenWorktrees();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-violet"
+                      aria-hidden="true"
+                    >
+                      <AnimWorktreeIcon width={14} height={14} />
+                    </span>
+                    <span>Worktrees…</span>
+                  </span>
+                </button>
+              </div>
+
+              <div className="workspace-tools-group">
+                <div className="workspace-tools-group-title tone-safety">
+                  SEGURIDAD Y RESCATE
+                </div>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing || undoBusy || !undoState?.canUndo}
+                  title={
+                    undoState?.nextUndo
+                      ? `${undoState.nextUndo.label} (⌘Z)`
+                      : "Sin operaciones recientes para deshacer"
+                  }
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenUndo("undo");
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-safety"
+                      aria-hidden="true"
+                    >
+                      <ResetIcon />
+                    </span>
+                    <span>Deshacer operación…</span>
+                  </span>
+                  <kbd className="workspace-tools-shortcut">⌘Z</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing || undoBusy || !undoState?.canRedo}
+                  title={
+                    undoState?.nextRedo
+                      ? `${undoState.nextRedo.label} (⇧⌘Z)`
+                      : "Sin operaciones para rehacer"
+                  }
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenUndo("redo");
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-amber"
+                      aria-hidden="true"
+                    >
+                      <ReloadIcon />
+                    </span>
+                    <span>Rehacer operación…</span>
+                  </span>
+                  <kbd className="workspace-tools-shortcut">⇧⌘Z</kbd>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenSnapshots();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-amber"
+                      aria-hidden="true"
+                    >
+                      <CounterClockwiseClockIcon />
+                    </span>
+                    <span>Snapshots locales…</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenRestore();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-cyan"
+                      aria-hidden="true"
+                    >
+                      <CheckCircledIcon />
+                    </span>
+                    <span>Recuperar respaldo de conflicto…</span>
+                  </span>
+                </button>
+              </div>
+
+              <div className="workspace-tools-group">
+                <div className="workspace-tools-group-title tone-forge">
+                  AVANZADO Y FORGE
+                </div>
+                {onOpenPullRequests && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="workspace-tools-item"
+                    disabled={!repo || writing}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onOpenPullRequests();
+                    }}
+                  >
+                    <span className="menu-item-main">
+                      <span
+                        className="menu-item-icon tone-forge"
+                        aria-hidden="true"
+                      >
+                        <CodeIcon />
+                      </span>
+                      <span>Pull Requests e Issues…</span>
+                    </span>
+                    {prCount > 0 && (
+                      <span className="workspace-tools-badge">{prCount}</span>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="workspace-tools-item"
+                  disabled={!repo || writing}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onOpenLfsSubmodules();
+                  }}
+                >
+                  <span className="menu-item-main">
+                    <span
+                      className="menu-item-icon tone-green"
+                      aria-hidden="true"
+                    >
+                      <CubeIcon />
+                    </span>
+                    <span>Git LFS y Submódulos…</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
       {repo && (
         <div className="sidebar-filter">
@@ -413,6 +693,7 @@ export default function Sidebar({
                 label: "RAMAS LOCALES",
                 refs: filteredBranches,
                 Icon: AnimBranchIcon,
+                tone: "tone-git",
               },
             ]
           : [
@@ -420,16 +701,19 @@ export default function Sidebar({
                 label: "RAMAS LOCALES",
                 refs: filteredBranches,
                 Icon: AnimBranchIcon,
+                tone: "tone-git",
               },
               {
                 label: "REFERENCIAS REMOTAS",
                 refs: filteredRemotes,
                 Icon: AnimRemoteIcon,
+                tone: "tone-green",
               },
               {
                 label: "ETIQUETAS",
                 refs: filteredTags,
                 Icon: AnimTagIcon,
+                tone: "tone-amber",
               },
             ]
         ).map((group) => {
@@ -510,7 +794,12 @@ export default function Sidebar({
             >
               <summary>
                 <span className="sidebar-summary-label">
-                  <GroupIcon width={12} height={12} />
+                  <span
+                    className={`sidebar-section-icon ${group.tone}`}
+                    aria-hidden="true"
+                  >
+                    <GroupIcon width={12} height={12} />
+                  </span>
                   {group.label}
                 </span>
                 <span>{group.refs.length}</span>
@@ -542,7 +831,12 @@ export default function Sidebar({
           >
             <summary>
               <span className="sidebar-summary-label">
-                <AnimWorktreeIcon width={12} height={12} />
+                <span
+                  className="sidebar-section-icon tone-violet"
+                  aria-hidden="true"
+                >
+                  <AnimWorktreeIcon width={12} height={12} />
+                </span>
                 WORKTREES
               </span>
               <span>{filteredWorktrees.length}</span>

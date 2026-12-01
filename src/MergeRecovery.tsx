@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { MergeEdit, MergeState } from "./types";
 
 type Props = {
@@ -51,7 +52,7 @@ export default function MergeRecovery({ repoId, busy, onEdit }: Props) {
       >
         Actualizar merge
       </button>
-      {error && <p role="alert">{error}</p>}
+      {error && <DialogBanner variant="error">{error}</DialogBanner>}
       {!state && !error && <p role="status">Leyendo el merge…</p>}
       {state && (
         <>
@@ -59,7 +60,11 @@ export default function MergeRecovery({ repoId, busy, onEdit }: Props) {
             Destino: <strong>{state.branch ?? "HEAD separado"}</strong> ·
             Origen: <code>{state.sourceHash.slice(0, 8)}</code>
           </p>
-          {state.restriction && <p role="alert">{state.restriction}</p>}
+          {state.restriction && (
+            <DialogBanner variant="warning" role="alert">
+              {state.restriction}
+            </DialogBanner>
+          )}
           <p>
             Edita los archivos en tu editor externo, elimina los marcadores y
             guarda la resolución. Después pulsa Actualizar merge y marca cada

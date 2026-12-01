@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import {
-  ArrowRightIcon,
-  UploadIcon,
-  ExclamationTriangleIcon,
-} from "@radix-ui/react-icons";
+import { ArrowRightIcon, UploadIcon, ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
+import { emitActivity, nextOperationId } from "./operations";
 import type {
   PushOptions,
   PushPreview,
@@ -115,6 +113,15 @@ export default function PushPanel({
     setWarning("");
     const captured = review;
     const operationId = crypto.randomUUID();
+    const activityId = kind === "review" ? nextOperationId() : "";
+    if (kind === "review") {
+      emitActivity({
+        id: activityId,
+        label: "Revisando Push en el remoto",
+        detail: `${remoteName}/${target}`,
+        active: true,
+      });
+    }
     setReview(null);
     try {
       if (kind === "trust") {
@@ -232,6 +239,9 @@ export default function PushPanel({
       if (kind !== "publish" || !onResult) setError(errorText(e));
       await reload();
     } finally {
+      if (activityId) {
+        emitActivity({ id: activityId, label: "", active: false });
+      }
       flight.current = false;
       setBusy(false);
       onLock(false);
@@ -265,21 +275,35 @@ export default function PushPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <p className="banner" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </p>
+            </DialogBanner>
           )}
           {notice && !onResult && (
-            <p className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </p>
+            </DialogBanner>
           )}
           {warning && !onResult && (
-            <p className="banner" role="alert">
+            <DialogBanner variant="warning" role="alert">
               {warning}
-            </p>
+            </DialogBanner>
           )}
           {loading && <p role="status">Leyendo ramas y configuración local…</p>}
+          {busy && (
+            <p className="inline-busy-status" role="status">
+              <ReloadIcon className="spin-icon" aria-hidden="true" />
+              <span>Consultando o enviando cambios al remoto…</span>
+            </p>
+          )}
           {state && !state.trusted && (
             <section className="trust-panel">
               <h2>Autorizar este repositorio</h2>
@@ -308,9 +332,9 @@ export default function PushPanel({
             </div>
           )}
           {options && !options.branches.length && (
-            <p className="banner">
+            <DialogBanner variant="warning" role="alert">
               Crea tu primer commit en Cambios para poder publicar una rama.
-            </p>
+            </DialogBanner>
           )}
           <form
             className="remote-form push-form"
@@ -394,11 +418,11 @@ export default function PushPanel({
               </p>
             )}
             {remote && !remote.pushAllowed && (
-              <p className="banner">
+              <DialogBanner variant="warning" role="alert">
                 Publicación bloqueada para esta configuración avanzada,
                 heredada, con reescrituras de URL o con destinos múltiples.
                 Revísala desde Git.
-              </p>
+              </DialogBanner>
             )}
             <p>
               Sólo se publican commits; tus cambios sin commit permanecen
@@ -423,11 +447,10 @@ export default function PushPanel({
                 </span>
               </div>
               {review.behind > 0 && (
-                <p className="banner">
-                  <ExclamationTriangleIcon />
+                <DialogBanner variant="warning" role="alert">
                   Integra los cambios del destino antes de publicar. Esta fase
                   no permite force push.
-                </p>
+                </DialogBanner>
               )}
               {review.relation === "equal" && (
                 <p>

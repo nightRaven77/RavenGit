@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { CodeIcon, MagnifyingGlassIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import DiffViewer from "./DiffViewer";
 import type {
   CodeSearchMode,
@@ -420,9 +421,13 @@ export default function SearchDialog({
       </form>
 
       {error && (
-        <div className="banner error" role="alert">
-          <span>{error}</span>
-        </div>
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
+          {error}
+        </DialogBanner>
       )}
 
       <div className="search-dialog-split">
@@ -515,9 +520,7 @@ export default function SearchDialog({
                     Cargando fragmento coincidente…
                   </p>
                 ) : diffError ? (
-                  <div className="banner error" role="alert">
-                    <span>{diffError}</span>
-                  </div>
+                  <DialogBanner variant="error">{diffError}</DialogBanner>
                 ) : matchDiff?.text ? (
                   <DiffViewer
                     text={matchDiff.text}

@@ -45,7 +45,6 @@ it("routes supported commands through existing review flows", async () => {
     ["Push", h.onPush],
     ["Pull", h.onPull],
     ["Rama", h.onBranches],
-    ["Buscar", h.onSearch],
     ["Stash", h.onStash],
   ] as const) {
     await userEvent.click(screen.getByRole("button", { name: label }));
@@ -64,10 +63,9 @@ it("oculta comandos pendientes y evita duplicar la navegación", () => {
   ])
     expect(screen.queryByRole("button", { name: label })).toBeNull();
 });
-it("allows opening a repository but blocks repository commands without one", async () => {
+it("allows opening a repository and hides the command toolbar without one", async () => {
   const h = mount(null);
-  await userEvent.click(screen.getByRole("button", { name: "Push" }));
-  expect(h.onPush).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Push" })).toBeNull();
   expect(screen.getByText("Sin repositorio")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Abrir" }));
   expect(h.onOpen).toHaveBeenCalledOnce();
@@ -92,9 +90,14 @@ it("permite cerrar la ayuda con Escape sin perder el foco", async () => {
   expect(document.activeElement).toBe(button);
 });
 
-it("muestra la pestaña activa, utilidades del encabezado y el slot externo", async () => {
+it("muestra la pestaña activa, utilidades consolidadas de Ajustes y ayuda y el slot externo", async () => {
   const onLibrary = vi.fn();
   const onAppearance = vi.fn();
+  const onEnvironment = vi.fn();
+  const onActivity = vi.fn();
+  const onShortcuts = vi.fn();
+  const onQuickGuide = vi.fn();
+  const onToggleSimpleMode = vi.fn();
   render(
     <CommandBar
       repo={repository}
@@ -106,10 +109,15 @@ it("muestra la pestaña activa, utilidades del encabezado y el slot externo", as
       onPush={vi.fn()}
       onPull={vi.fn()}
       onBranches={vi.fn()}
-      onSearch={vi.fn()}
       onStash={vi.fn()}
       onLibrary={onLibrary}
       onAppearance={onAppearance}
+      onEnvironment={onEnvironment}
+      onActivity={onActivity}
+      onShortcuts={onShortcuts}
+      onQuickGuide={onQuickGuide}
+      simpleMode={false}
+      onToggleSimpleMode={onToggleSimpleMode}
       themeSwatches={["#101620", "#52b7ff", "#ff667d"]}
       externalSlot={<span>Acciones externas</span>}
     />,
@@ -120,12 +128,31 @@ it("muestra la pestaña activa, utilidades del encabezado y el slot externo", as
   expect(screen.getByText("Acciones externas")).toBeTruthy();
 
   await userEvent.click(
+    screen.getByRole("button", { name: "Activar Modo Simple" }),
+  );
+  expect(onToggleSimpleMode).toHaveBeenCalledOnce();
+
+  await userEvent.click(
     screen.getByRole("button", { name: "Biblioteca de repositorios" }),
   );
   expect(onLibrary).toHaveBeenCalledOnce();
 
-  await userEvent.click(screen.getByRole("button", { name: "Apariencia" }));
+  const gearBtn = screen.getByRole("button", { name: "Ajustes y ayuda" });
+  await userEvent.click(gearBtn);
+  expect(screen.getByRole("menu", { name: "Ajustes y ayuda" })).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("menuitem", { name: /Apariencia y colores/ }),
+  );
   expect(onAppearance).toHaveBeenCalledOnce();
+
+  await userEvent.click(gearBtn);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Guía rápida…" }));
+  expect(onQuickGuide).toHaveBeenCalledOnce();
+
+  await userEvent.click(gearBtn);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("menu", { name: "Ajustes y ayuda" })).toBeNull();
+  expect(document.activeElement).toBe(gearBtn);
 });
 
 it("gestiona múltiples pestañas: selección, cierre por botón/clic medio, reorden y bloqueo", async () => {

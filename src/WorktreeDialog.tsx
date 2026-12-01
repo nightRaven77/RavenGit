@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import DialogBanner from "./DialogBanner";
+import { emitActivity, nextOperationId } from "./operations";
 import type {
   AddWorktreeRequest,
   WorktreeItem,
@@ -150,19 +152,30 @@ export default function WorktreeDialog({
     [state],
   );
 
-  async function runMutation<T>(fn: () => Promise<T>): Promise<T | null> {
+  async function runMutation<T>(
+    fn: () => Promise<T>,
+    label = "Gestionando worktree",
+  ): Promise<T | null> {
     if (flightRef.current) return null;
     flightRef.current = true;
+    const activityId = nextOperationId();
     setBusy(true);
     onLock(true);
     setError("");
     setNotice("");
+    emitActivity({
+      id: activityId,
+      label,
+      detail: "Git está creando o actualizando el directorio de trabajo…",
+      active: true,
+    });
     try {
       return await fn();
     } catch (reason) {
       setError(messageOf(reason));
       return null;
     } finally {
+      emitActivity({ id: activityId, label: "", active: false });
       flightRef.current = false;
       setBusy(false);
       onLock(false);
@@ -207,11 +220,13 @@ export default function WorktreeDialog({
       };
     }
 
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("add_worktree", {
-        id: repoId,
-        request: payload,
-      }),
+    const outcome = await runMutation(
+      () =>
+        invoke<WorktreeOutcome>("add_worktree", {
+          id: repoId,
+          request: payload,
+        }),
+      "Creando worktree",
     );
     if (!outcome) return;
     setState(outcome.state);
@@ -258,12 +273,14 @@ export default function WorktreeDialog({
 
   async function handleRemove() {
     if (!removeTarget) return;
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("remove_worktree", {
-        id: repoId,
-        path: removeTarget.path,
-        force: forceRemove,
-      }),
+    const outcome = await runMutation(
+      () =>
+        invoke<WorktreeOutcome>("remove_worktree", {
+          id: repoId,
+          path: removeTarget.path,
+          force: forceRemove,
+        }),
+      "Quitando worktree",
     );
     if (!outcome) return;
     setState(outcome.state);
@@ -274,8 +291,9 @@ export default function WorktreeDialog({
   }
 
   async function handlePrune() {
-    const outcome = await runMutation(() =>
-      invoke<WorktreeOutcome>("prune_worktrees", { id: repoId }),
+    const outcome = await runMutation(
+      () => invoke<WorktreeOutcome>("prune_worktrees", { id: repoId }),
+      "Limpiando worktrees obsoletos",
     );
     if (!outcome) return;
     setState(outcome.state);
@@ -306,6 +324,7 @@ export default function WorktreeDialog({
   const createDisabled =
     busy ||
     !state?.trusted ||
+    !!state?.restriction ||
     !targetPath.trim() ||
     (mode === "newBranch" && !newBranch.trim()) ||
     (mode === "existingBranch" && !existingBranch);
@@ -340,41 +359,52 @@ export default function WorktreeDialog({
 
       <div className="worktree-dialog-body">
         {state && !state.trusted && (
-          <div className="banner notice" role="status">
-            <span>
-              Este repositorio está en modo de solo lectura. Autorízalo para
-              crear, bloquear o eliminar worktrees.
-            </span>
-            {onAuthorize && (
-              <button
-                type="button"
-                className="button"
-                onClick={() => {
-                  onAuthorize();
-                  onClose();
-                }}
-              >
-                Autorizar repositorio…
-              </button>
-            )}
-          </div>
+          <DialogBanner
+            variant="warning"
+            role="alert"
+            actions={
+              onAuthorize ? (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    onAuthorize();
+                    onClose();
+                  }}
+                >
+                  Autorizar repositorio…
+                </button>
+              ) : undefined
+            }
+          >
+            Este repositorio está en modo de solo lectura. Autorízalo para
+            crear, bloquear o eliminar worktrees.
+          </DialogBanner>
         )}
 
         {state?.restriction && (
-          <div className="banner notice" role="status">
-            <span>{state.restriction}</span>
-          </div>
+          <DialogBanner variant="warning" role="alert">
+            {state.restriction}
+          </DialogBanner>
         )}
 
         {error && (
-          <div className="banner error" role="alert">
-            <span>{error}</span>
-          </div>
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
+            {error}
+          </DialogBanner>
         )}
         {notice && (
-          <div className="banner notice" role="status">
-            <span>{notice}</span>
-          </div>
+          <DialogBanner
+            variant="success"
+            onDismiss={() => setNotice("")}
+            dismissLabel="Cerrar aviso"
+          >
+            {notice}
+          </DialogBanner>
         )}
 
         <section
@@ -388,7 +418,7 @@ export default function WorktreeDialog({
                 type="button"
                 className={`button ${hasPrunable ? "accent-outline" : ""}`}
                 onClick={() => void handlePrune()}
-                disabled={busy || !state?.trusted}
+                disabled={busy || !state?.trusted || !!state?.restriction}
               >
                 Limpiar obsoletos (Prune)
               </button>

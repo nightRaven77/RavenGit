@@ -1,7 +1,7 @@
 use crate::{
-    amend, changes, conflict_edit, conflict_restore, conflict_stage, conflicts,
+    amend, assume_unchanged, changes, conflict_edit, conflict_restore, conflict_stage, conflicts,
     git::{self, GitError, Repository},
-    stash,
+    gitignore, repo_move, stash,
     state::{AppState, selected, session, set_repository_trust, trusted},
     tag_push, tags, undo, worktree_restore,
 };
@@ -333,21 +333,21 @@ pub(crate) async fn discard_file_lines(
     })?
 }
 
-#[tauri::command]
-pub(crate) async fn change_files(
+async fn run_batch_index_mutation(
     id: String,
     token: String,
     paths: Vec<String>,
-    state: State<'_, AppState>,
+    state: &State<'_, AppState>,
+    op: fn(&git::Repository, &str, &[String], bool) -> git::Result<changes::MutationResult>,
 ) -> git::Result<changes::MutationResult> {
-    let s = session(&state, &id)?;
+    let s = session(state, &id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = s
             .writes
             .try_lock()
             .map_err(|_| GitError::new("BUSY", "Otra operación local sigue en curso."))?;
         let allowed = s.is_trusted()?;
-        changes::stage_files(&s.repo, &token, &paths, allowed)
+        op(&s.repo, &token, &paths, allowed)
     })
     .await
     .map_err(|_| {
@@ -356,6 +356,27 @@ pub(crate) async fn change_files(
             "La operación se interrumpió. Actualiza antes de repetir.",
         )
     })?
+}
+
+#[tauri::command]
+pub(crate) async fn change_files(
+    id: String,
+    token: String,
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> git::Result<changes::MutationResult> {
+    run_batch_index_mutation(id, token, paths, &state, changes::stage_files).await
+}
+
+/// Unstages multiple staged files in one transaction.
+#[tauri::command]
+pub(crate) async fn unstage_files(
+    id: String,
+    token: String,
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> git::Result<changes::MutationResult> {
+    run_batch_index_mutation(id, token, paths, &state, changes::unstage_files).await
 }
 
 #[tauri::command]
@@ -783,4 +804,205 @@ pub(crate) async fn confirm_worktree_restore(
         worktree_restore::execute(repo, plan, allowed)
     })
     .await
+}
+
+#[tauri::command]
+pub(crate) async fn preview_worktree_restore_batch(
+    id: String,
+    paths: Vec<String>,
+    state: State<'_, AppState>,
+) -> git::Result<worktree_restore::BatchPlan> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let mut plans = s
+            .worktree_batch_restore_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo guardar la revisión de lote."))?;
+        *plans = None;
+        let plan = worktree_restore::preview_batch(&s.repo, &paths, allowed)?;
+        let view = plan.clone();
+        *plans = Some(plan);
+        Ok(view)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "RESTORE_UNCERTAIN",
+            "No se pudo preparar la vista previa del lote.",
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn confirm_worktree_restore_batch(
+    id: String,
+    token: String,
+    state: State<'_, AppState>,
+) -> git::Result<worktree_restore::BatchOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let mut plans = s
+            .worktree_batch_restore_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo leer la revisión del lote."))?;
+        let plan = plans
+            .take()
+            .filter(|plan| plan.token == token)
+            .ok_or_else(|| {
+                GitError::new(
+                    "RESTORE_REVIEW",
+                    "Vuelve a revisar la selección antes de confirmar.",
+                )
+            })?;
+        worktree_restore::execute_batch(&s.repo, plan, allowed)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "RESTORE_UNCERTAIN",
+            "La operación se interrumpió. Comprueba el árbol de trabajo antes de repetir.",
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn preview_gitignore_add(
+    id: String,
+    path: String,
+    pattern: String,
+    target: gitignore::Target,
+    state: State<'_, AppState>,
+) -> git::Result<gitignore::GitignorePreview> {
+    let repo = selected(&state, &id)?;
+    let allowed = trusted(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        gitignore::preview(&repo, &path, &pattern, target, allowed)
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudo previsualizar la regla de exclusión."))?
+}
+
+#[tauri::command]
+pub(crate) async fn apply_gitignore_add(
+    id: String,
+    path: String,
+    pattern: String,
+    target: gitignore::Target,
+    untrack_if_tracked: bool,
+    state: State<'_, AppState>,
+) -> git::Result<gitignore::GitignoreOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        gitignore::apply(
+            &s.repo,
+            &path,
+            &pattern,
+            target,
+            untrack_if_tracked,
+            allowed,
+        )
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudo guardar la regla de exclusión."))?
+}
+
+#[tauri::command]
+pub(crate) async fn read_assume_unchanged(
+    id: String,
+    state: State<'_, AppState>,
+) -> git::Result<assume_unchanged::AssumeUnchangedState> {
+    let repo = selected(&state, &id)?;
+    let allowed = trusted(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || assume_unchanged::list(&repo, allowed))
+        .await
+        .map_err(|_| GitError::new("WORKER", "No se pudieron consultar archivos ignorados."))?
+}
+
+#[tauri::command]
+pub(crate) async fn set_assume_unchanged(
+    id: String,
+    path: String,
+    ignored: bool,
+    state: State<'_, AppState>,
+) -> git::Result<assume_unchanged::AssumeUnchangedOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        assume_unchanged::set(&s.repo, &path, ignored, allowed)
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudo actualizar el índice."))?
+}
+
+#[tauri::command]
+pub(crate) async fn clear_assume_unchanged(
+    id: String,
+    state: State<'_, AppState>,
+) -> git::Result<assume_unchanged::AssumeUnchangedOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        assume_unchanged::clear_all(&s.repo, allowed)
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudieron restaurar los archivos ignorados."))?
+}
+
+#[tauri::command]
+pub(crate) async fn preview_move_repo_path(
+    id: String,
+    source: String,
+    destination: String,
+    state: State<'_, AppState>,
+) -> git::Result<repo_move::PathMovePreview> {
+    let repo = selected(&state, &id)?;
+    let allowed = trusted(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        repo_move::preview(&repo, &source, &destination, allowed)
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudo revisar el traslado."))?
+}
+
+#[tauri::command]
+pub(crate) async fn move_repo_path(
+    id: String,
+    source: String,
+    destination: String,
+    state: State<'_, AppState>,
+) -> git::Result<repo_move::PathMoveOutcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _write = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        repo_move::execute(&s.repo, &source, &destination, allowed)
+    })
+    .await
+    .map_err(|_| GitError::new("WORKER", "No se pudo completar el traslado."))?
 }

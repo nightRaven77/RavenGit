@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { RebaseEdit, RebaseState } from "./types";
 
 export default function RebaseRecovery({
@@ -99,7 +100,7 @@ export default function RebaseRecovery({
       >
         Actualizar rebase
       </button>
-      {error && <p role="alert">{error}</p>}
+      {error && <DialogBanner variant="error">{error}</DialogBanner>}
       {!state && !error && <p role="status">Leyendo el rebase…</p>}
       {state && (
         <>

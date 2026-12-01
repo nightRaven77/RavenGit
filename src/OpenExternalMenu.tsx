@@ -194,7 +194,7 @@ export default function OpenExternalMenu({
               else setOpenMenu((m) => (m === "editor" ? null : "editor"));
             }}
           >
-            <CodeIcon aria-hidden="true" />
+            <CodeIcon className="tone-git" aria-hidden="true" />
             <span className="truncate external-editor-label">
               {activeEditor ? activeEditor.name : "Elegir editor…"}
             </span>
@@ -273,7 +273,7 @@ export default function OpenExternalMenu({
             }
             onClick={() => void launch("terminal", activeTerminal?.id)}
           >
-            <DesktopIcon aria-hidden="true" />
+            <DesktopIcon className="tone-green" aria-hidden="true" />
             <span className="truncate external-compact-label">
               {activeTerminal ? activeTerminal.name : "Terminal"}
             </span>
@@ -330,7 +330,7 @@ export default function OpenExternalMenu({
           title={`Abrir carpeta del repositorio en ${explorerName}`}
           onClick={() => void launch("explorer")}
         >
-          <FileIcon aria-hidden="true" />
+          <FileIcon className="tone-amber" aria-hidden="true" />
           <span className="truncate external-compact-label">
             {explorerName}
           </span>

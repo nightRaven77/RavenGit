@@ -159,11 +159,9 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
         else { None }
     });
     let integration_restriction = if restriction.is_none() && pending_changes > 0 {
-        Some(
-            dirty_restriction.unwrap_or_else(|| {
-                "Guarda tus cambios en un commit o usa Stash antes de integrar Pull.".into()
-            }),
-        )
+        Some(dirty_restriction.unwrap_or_else(|| {
+            "Guarda tus cambios en un commit o usa Stash antes de integrar Pull.".into()
+        }))
     } else {
         None
     };
@@ -421,7 +419,10 @@ pub fn integrate_with_stash(
         ));
     }
     let previous_stash = stash::latest_hash(repo)?;
-    let stash_message = format!("ravengit: pull {}/{}", plan.view.remote, plan.view.remote_branch);
+    let stash_message = format!(
+        "ravengit: pull {}/{}",
+        plan.view.remote, plan.view.remote_branch
+    );
     let stash_plan = stash::preview(
         repo,
         stash::Action::Save {
@@ -486,8 +487,8 @@ pub fn integrate_with_stash(
     ) {
         Ok(outcome) => outcome,
         Err(merge_err) => {
-            let restored = stash::apply_saved(repo, &created_stash)
-                .is_ok_and(|applied| applied.restored);
+            let restored =
+                stash::apply_saved(repo, &created_stash).is_ok_and(|applied| applied.restored);
             let suffix = if restored {
                 "Tus cambios locales se restauraron automáticamente."
             } else {
@@ -843,7 +844,11 @@ mod tests {
     fn pull_fetch_preview_allows_dirty_and_untracked_while_direct_integrate_blocks() {
         let fixture = Fixture::new();
         fs::write(fixture.repo.path.join("archivo ü.txt"), "dirty\n").unwrap();
-        fs::write(fixture.repo.path.join("nuevo-sin-seguimiento.txt"), "draft\n").unwrap();
+        fs::write(
+            fixture.repo.path.join("nuevo-sin-seguimiento.txt"),
+            "draft\n",
+        )
+        .unwrap();
 
         let state = options(&fixture.repo, true).unwrap();
         assert!(state.restriction.is_none());

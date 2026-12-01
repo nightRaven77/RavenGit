@@ -117,9 +117,11 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
         .split(|byte| *byte == 0)
         .any(|entry| entry.starts_with(b"160000 "));
     let has_sparse_or_split = sparse.trim() == "true" || !split.trim().is_empty();
-    let has_hidden_flags = flags
-        .split(|byte| *byte == 0)
-        .any(|entry| entry.first().is_some_and(|flag| flag.is_ascii_lowercase() || *flag == b'S'));
+    let has_hidden_flags = flags.split(|byte| *byte == 0).any(|entry| {
+        entry
+            .first()
+            .is_some_and(|flag| flag.is_ascii_lowercase() || *flag == b'S')
+    });
     let has_git_locks =
         git_path(repo, "index.lock")?.exists() || git_path(repo, "HEAD.lock")?.exists();
 

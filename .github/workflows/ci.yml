@@ -2,16 +2,17 @@ name: CI · Verificación continua
 
 on:
   push:
+    branches-ignore:
+      - main
+  pull_request:
     branches:
       - main
-      - mejoras-visuales
-  pull_request:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:

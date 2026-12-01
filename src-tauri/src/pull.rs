@@ -37,6 +37,7 @@ pub struct Preview {
     pub url: String,
     pub fetched_at: u64,
     pub merge: merge::Preview,
+    pub tags_warning: Option<String>,
 }
 
 pub struct Plan {
@@ -176,7 +177,17 @@ fn checked(repo: &Repository, token: &str, trusted: bool) -> Result<Options> {
     Ok(state)
 }
 
+#[allow(dead_code)]
 pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
+    preview_with_options(repo, token, false, trusted)
+}
+
+pub fn preview_with_options(
+    repo: &Repository,
+    token: &str,
+    include_tags: bool,
+    trusted: bool,
+) -> Result<Plan> {
     let state = checked(repo, token, trusted)?;
     merge::supported(repo)?;
     let remote = state
@@ -228,6 +239,11 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
             "Fetch no se confirmó. La rama puede no existir o fallar el acceso. No se integra la referencia antigua; actualiza antes de repetir.",
         ));
     }
+    let tags_warning = if include_tags {
+        remotes::fetch_new_tags_safely(repo, remote)?
+    } else {
+        None
+    };
     let after = options(repo, true)?;
     if after.branch_token != state.branch_token
         || after.config_token != state.config_token
@@ -274,6 +290,7 @@ pub fn preview(repo: &Repository, token: &str, trusted: bool) -> Result<Plan> {
             url: state.url.unwrap_or_default(),
             fetched_at,
             merge,
+            tags_warning,
         },
         options_token: after.token,
         tracking_ref: reference,

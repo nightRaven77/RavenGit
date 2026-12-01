@@ -1,6 +1,7 @@
 mod accounts;
 mod activity;
 mod amend;
+mod assume_unchanged;
 mod branches;
 mod changes;
 mod clone;
@@ -14,6 +15,7 @@ mod external;
 mod file_inspect;
 mod forge;
 mod git;
+mod gitignore;
 mod gix_engine;
 mod image_diff;
 mod initialize;
@@ -27,7 +29,9 @@ mod rebase;
 mod rebase_plan;
 mod remotes;
 mod replay;
+mod repo_move;
 mod repository_delete;
+mod repository_move;
 mod repository_paths;
 mod search;
 mod settings;
@@ -57,6 +61,7 @@ pub fn run() {
             commands::app::save_app_settings,
             commands::app::read_external_apps,
             commands::app::open_in_external,
+            commands::app::open_file_in_external,
             commands::app::read_activity,
             commands::app::record_activity,
             commands::app::clear_activity,
@@ -76,7 +81,10 @@ pub fn run() {
             commands::app::get_default_repository_directory,
             commands::app::preview_repository_delete,
             commands::app::trash_repository,
+            commands::app::preview_repository_move,
+            commands::app::confirm_repository_move,
             commands::app::initialize_repository,
+            commands::app::initialize_existing_repository,
             commands::app::clone_repository,
             commands::app::read_repository_library,
             commands::app::remember_repository,
@@ -127,10 +135,20 @@ pub fn run() {
             commands::workspace::prepare_conflict_result,
             commands::workspace::change_file,
             commands::workspace::change_files,
+            commands::workspace::unstage_files,
             commands::workspace::discard_file_lines,
             commands::workspace::check_worktree_restore,
             commands::workspace::preview_worktree_restore,
             commands::workspace::confirm_worktree_restore,
+            commands::workspace::preview_worktree_restore_batch,
+            commands::workspace::confirm_worktree_restore_batch,
+            commands::workspace::preview_gitignore_add,
+            commands::workspace::apply_gitignore_add,
+            commands::workspace::read_assume_unchanged,
+            commands::workspace::set_assume_unchanged,
+            commands::workspace::clear_assume_unchanged,
+            commands::workspace::preview_move_repo_path,
+            commands::workspace::move_repo_path,
             commands::safety::read_snapshots,
             commands::safety::create_snapshot,
             commands::safety::delete_snapshot,
@@ -167,6 +185,7 @@ pub fn run() {
             commands::sync::publish_push,
             commands::sync::read_forge_info,
             commands::sync::fetch_pull_requests,
+            commands::sync::fetch_forge_issues,
             commands::sync::open_forge_url
         ])
         .run(tauri::generate_context!())

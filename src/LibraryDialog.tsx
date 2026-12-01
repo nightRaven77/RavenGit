@@ -7,6 +7,8 @@ import type {
   CollectionEdit,
 } from "./library";
 import CollectionManager from "./CollectionManager";
+import { AutoHideBanner } from "./OperationNotice";
+import { loadCachedAppearance, notificationDurationMs } from "./themes";
 const message = (error: unknown) =>
   typeof error === "object" && error && "message" in error
     ? String(error.message)
@@ -17,6 +19,8 @@ export default function LibraryDialog({
   onForgot,
   currentPath,
   onDeleted,
+  onMoved,
+  onInitializeExisting,
   onLock,
 }: {
   onOpen: (path?: string) => Promise<boolean>;
@@ -24,6 +28,8 @@ export default function LibraryDialog({
   onForgot: (path: string) => void;
   currentPath?: string;
   onDeleted?: (path: string) => void;
+  onMoved?: (oldPath: string, newPath: string) => Promise<void>;
+  onInitializeExisting?: () => void;
   onLock?: (busy: boolean) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -48,11 +54,26 @@ export default function LibraryDialog({
     name: string;
   } | null>(null);
   const [deleteName, setDeleteName] = useState("");
+  const [movingPath, setMovingPath] = useState<string | null>(null);
+  const [moveParent, setMoveParent] = useState("");
+  const [moveName, setMoveName] = useState("");
+  const [moveKeepTrust, setMoveKeepTrust] = useState(true);
+  const [moveReview, setMoveReview] = useState<{
+    token: string;
+    sourcePath: string;
+    destinationPath: string;
+    name: string;
+    hadTrust: boolean;
+  } | null>(null);
   useEffect(() => {
     setDeleteFolder(false);
     setDeletion(null);
     setDeleteName("");
   }, [forget]);
+  useEffect(() => {
+    setMoveReview(null);
+    setMoveKeepTrust(true);
+  }, [movingPath, moveParent, moveName]);
   const [failedPath, setFailedPath] = useState<string | null>(null);
   const collections = library?.collections ?? [];
   useEffect(() => {
@@ -185,6 +206,9 @@ export default function LibraryDialog({
         event.preventDefault();
         if (!flight.current) onClose();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !flight.current) onClose();
+      }}
     >
       <header className="library-heading">
         <div>
@@ -222,9 +246,13 @@ export default function LibraryDialog({
         </div>
       )}
       {notice && (
-        <p className="banner" role="status">
-          {notice}
-        </p>
+        <AutoHideBanner
+          message={notice}
+          autoHideMs={notificationDurationMs(
+            loadCachedAppearance().notificationDuration,
+          )}
+          onClose={() => setNotice("")}
+        />
       )}
       <label className="library-search">
         Buscar repositorio
@@ -345,7 +373,27 @@ export default function LibraryDialog({
                       <button
                         className="button"
                         disabled={busy}
-                        onClick={() => setForget(entry.path)}
+                        onClick={() => {
+                          setForget(null);
+                          setMovingPath(entry.path);
+                          const sep = entry.path.includes("\\") ? "\\" : "/";
+                          const lastSep = entry.path.lastIndexOf(sep);
+                          setMoveParent(
+                            lastSep > 0 ? entry.path.slice(0, lastSep) : "",
+                          );
+                          setMoveName(entry.name);
+                        }}
+                        aria-label={`Mover carpeta de ${entry.name}`}
+                      >
+                        Mover carpeta…
+                      </button>
+                      <button
+                        className="button"
+                        disabled={busy}
+                        onClick={() => {
+                          setMovingPath(null);
+                          setForget(entry.path);
+                        }}
                         aria-label={`Quitar ${entry.name} de la lista`}
                       >
                         Quitar de la lista
@@ -372,6 +420,139 @@ export default function LibraryDialog({
                         ))}
                       </select>
                     </label>
+                    {movingPath === entry.path && (
+                      <div className="library-forget">
+                        <p>
+                          Mueve la carpeta completa del repositorio a otra
+                          ubicación conservando commits, archivos, preferencias
+                          y colección.
+                        </p>
+                        <div className="library-entry-actions">
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void act(async () => {
+                                const picked = await open({
+                                  directory: true,
+                                  multiple: false,
+                                  title:
+                                    "Elegir carpeta contenedora de destino",
+                                  defaultPath: moveParent || undefined,
+                                });
+                                if (picked) setMoveParent(picked);
+                              })
+                            }
+                          >
+                            Elegir destino…
+                          </button>
+                          <code>{moveParent || "Sin seleccionar"}</code>
+                        </div>
+                        <label>
+                          Nombre de carpeta para {entry.name}
+                          <input
+                            value={moveName}
+                            maxLength={100}
+                            disabled={busy}
+                            onChange={(event) =>
+                              setMoveName(event.target.value)
+                            }
+                          />
+                        </label>
+                        {!moveReview && (
+                          <button
+                            type="button"
+                            className="button"
+                            disabled={
+                              busy || !moveParent.trim() || !moveName.trim()
+                            }
+                            onClick={() =>
+                              void act(async () => {
+                                const review = await invoke<{
+                                  token: string;
+                                  sourcePath: string;
+                                  destinationPath: string;
+                                  name: string;
+                                  hadTrust: boolean;
+                                }>("preview_repository_move", {
+                                  sourcePath: entry.path,
+                                  destinationParent: moveParent,
+                                  newName: moveName,
+                                });
+                                setMoveReview(review);
+                              })
+                            }
+                          >
+                            Revisar traslado
+                          </button>
+                        )}
+                        {moveReview && (
+                          <>
+                            <p>
+                              Origen: <code>{moveReview.sourcePath}</code>
+                              <br />
+                              Destino: <code>{moveReview.destinationPath}</code>
+                            </p>
+                            {moveReview.hadTrust && (
+                              <label>
+                                <input
+                                  type="checkbox"
+                                  checked={moveKeepTrust}
+                                  disabled={busy}
+                                  onChange={(event) =>
+                                    setMoveKeepTrust(event.target.checked)
+                                  }
+                                />{" "}
+                                Conservar autorización local en la nueva
+                                ubicación
+                              </label>
+                            )}
+                            <button
+                              type="button"
+                              className="button primary"
+                              disabled={busy}
+                              onClick={() =>
+                                void act(async () => {
+                                  const review = moveReview;
+                                  setMoveReview(null);
+                                  restoreFocus();
+                                  const res = await invoke<{
+                                    library: RepositoryLibrary;
+                                    newPath: string;
+                                    warning: string | null;
+                                  }>("confirm_repository_move", {
+                                    sourcePath: entry.path,
+                                    token: review.token,
+                                    keepTrust: moveKeepTrust,
+                                  });
+                                  setLibrary(res.library);
+                                  setMovingPath(null);
+                                  await onMoved?.(entry.path, res.newPath);
+                                  setNotice(
+                                    res.warning ??
+                                      `Repositorio movido a ${res.newPath}.`,
+                                  );
+                                })
+                              }
+                            >
+                              Confirmar traslado
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={busy}
+                          onClick={() => {
+                            restoreFocus();
+                            setMovingPath(null);
+                          }}
+                        >
+                          Cancelar traslado
+                        </button>
+                      </div>
+                    )}
                     {forget === entry.path && (
                       <div className="library-forget">
                         <p>
@@ -516,13 +697,28 @@ export default function LibraryDialog({
         <span>
           Guardado en este equipo. No sincroniza ni copia repositorios.
         </span>
-        <button
-          className="button primary"
-          disabled={busy}
-          onClick={() => void openEntry()}
-        >
-          Abrir carpeta…
-        </button>
+        <div className="library-entry-actions">
+          {onInitializeExisting && (
+            <button
+              type="button"
+              className="button"
+              disabled={busy}
+              onClick={() => {
+                onClose();
+                onInitializeExisting();
+              }}
+            >
+              Inicializar carpeta…
+            </button>
+          )}
+          <button
+            className="button primary"
+            disabled={busy}
+            onClick={() => void openEntry()}
+          >
+            Abrir carpeta…
+          </button>
+        </div>
       </footer>
     </dialog>
   );

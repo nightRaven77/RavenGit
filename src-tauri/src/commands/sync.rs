@@ -134,6 +134,7 @@ pub(crate) async fn contact_remote(
     token: String,
     name: String,
     fetch: bool,
+    include_tags: Option<bool>,
     state: State<'_, AppState>,
 ) -> git::Result<remotes::OperationResult> {
     let s = session(&state, &id)?;
@@ -143,7 +144,14 @@ pub(crate) async fn contact_remote(
             .try_lock()
             .map_err(|_| GitError::new("BUSY", "Otra operación Git sigue en curso."))?;
         let allowed = s.is_trusted()?;
-        remotes::contact(&s.repo, &token, &name, fetch, allowed)
+        remotes::contact_with_options(
+            &s.repo,
+            &token,
+            &name,
+            fetch,
+            include_tags.unwrap_or(false),
+            allowed,
+        )
     })
     .await
     .map_err(|_| {
@@ -266,6 +274,7 @@ pub(crate) async fn read_pull_options(
 pub(crate) async fn preview_pull(
     id: String,
     token: String,
+    include_tags: Option<bool>,
     state: State<'_, AppState>,
 ) -> git::Result<pull::Preview> {
     let s = session(&state, &id)?;
@@ -284,7 +293,8 @@ pub(crate) async fn preview_pull(
             .lock()
             .map_err(|_| GitError::new("STATE", "No se pudo invalidar la revisión de push."))? =
             None;
-        let plan = pull::preview(&s.repo, &token, allowed)?;
+        let plan =
+            pull::preview_with_options(&s.repo, &token, include_tags.unwrap_or(false), allowed)?;
         let view = plan.view.clone();
         *slot = Some(plan);
         Ok(view)
@@ -365,6 +375,18 @@ pub(crate) async fn fetch_pull_requests(
     tauri::async_runtime::spawn_blocking(move || forge::fetch_pull_requests(&repo, allowed))
         .await
         .map_err(|_| GitError::new("WORKER", "La consulta de PRs/MRs se interrumpió."))?
+}
+
+#[tauri::command]
+pub(crate) async fn fetch_forge_issues(
+    id: String,
+    state: State<'_, AppState>,
+) -> git::Result<forge::IssuesOutcome> {
+    let repo = selected(&state, &id)?;
+    let allowed = trusted(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || forge::fetch_issues(&repo, allowed))
+        .await
+        .map_err(|_| GitError::new("WORKER", "La consulta de incidencias se interrumpió."))?
 }
 
 #[tauri::command]

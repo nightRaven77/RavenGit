@@ -12,6 +12,37 @@ export type GraphPaletteId =
 
 export type GraphStyleId = "tributary" | "compact";
 
+export type NotificationDuration = "normal" | "long" | "manual";
+
+export const NOTIFICATION_DURATIONS: readonly {
+  id: NotificationDuration;
+  name: string;
+  description: string;
+  ms: number | null;
+}[] = [
+  {
+    id: "normal",
+    name: "Normal (5 s)",
+    description:
+      "Oculta avisos de confirmación automáticamente tras 5 segundos.",
+    ms: 5000,
+  },
+  {
+    id: "long",
+    name: "Larga (9 s)",
+    description:
+      "Mantiene avisos visibles durante 9 segundos antes de ocultarlos.",
+    ms: 9000,
+  },
+  {
+    id: "manual",
+    name: "Manual (sin ocultar)",
+    description:
+      "Conserva los avisos visibles hasta que los cierres manualmente.",
+    ms: null,
+  },
+];
+
 export interface GraphStyleDefinition {
   id: GraphStyleId;
   name: string;
@@ -84,6 +115,7 @@ export interface AppSettings {
   graphPalette: GraphPaletteId;
   graphStyle?: GraphStyleId;
   simpleMode?: boolean;
+  notificationDuration?: NotificationDuration;
   external: ExternalPreferences;
   openTabs?: string[];
   activeTab?: string | null;
@@ -113,6 +145,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   graphPalette: "kraken",
   graphStyle: "tributary",
   simpleMode: false,
+  notificationDuration: "normal",
   external: {
     preferredEditorId: null,
     preferredTerminalId: null,
@@ -331,6 +364,8 @@ const THEME_STORAGE_KEY = "ravengit.appearance.theme";
 const PALETTE_STORAGE_KEY = "ravengit.appearance.graphPalette";
 const GRAPH_STYLE_STORAGE_KEY = "ravengit.appearance.graphStyle";
 const SIMPLE_MODE_STORAGE_KEY = "ravengit.appearance.simpleMode";
+const NOTIFICATION_DURATION_STORAGE_KEY =
+  "ravengit.appearance.notificationDuration";
 
 export function isThemeId(value: unknown): value is ThemeId {
   return typeof value === "string" && THEMES.some((item) => item.id === value);
@@ -349,6 +384,24 @@ export function isGraphStyleId(value: unknown): value is GraphStyleId {
   );
 }
 
+export function isNotificationDuration(
+  value: unknown,
+): value is NotificationDuration {
+  return (
+    typeof value === "string" &&
+    NOTIFICATION_DURATIONS.some((item) => item.id === value)
+  );
+}
+
+export function notificationDurationMs(
+  duration: NotificationDuration | undefined,
+): number | null {
+  const entry =
+    NOTIFICATION_DURATIONS.find((item) => item.id === duration) ??
+    NOTIFICATION_DURATIONS[0];
+  return entry.ms;
+}
+
 export function resolveGraphColors(
   paletteId: GraphPaletteId,
   themeId: ThemeId,
@@ -364,12 +417,16 @@ export function loadCachedAppearance(): {
   graphPalette: GraphPaletteId;
   graphStyle: GraphStyleId;
   simpleMode: boolean;
+  notificationDuration: NotificationDuration;
 } {
   try {
     const rawTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
     const rawPalette = window.localStorage.getItem(PALETTE_STORAGE_KEY);
     const rawStyle = window.localStorage.getItem(GRAPH_STYLE_STORAGE_KEY);
     const rawSimpleMode = window.localStorage.getItem(SIMPLE_MODE_STORAGE_KEY);
+    const rawDuration = window.localStorage.getItem(
+      NOTIFICATION_DURATION_STORAGE_KEY,
+    );
     return {
       theme: isThemeId(rawTheme) ? rawTheme : DEFAULT_APP_SETTINGS.theme,
       graphPalette: isGraphPaletteId(rawPalette)
@@ -377,6 +434,9 @@ export function loadCachedAppearance(): {
         : DEFAULT_APP_SETTINGS.graphPalette,
       graphStyle: isGraphStyleId(rawStyle) ? rawStyle : "tributary",
       simpleMode: rawSimpleMode === "true",
+      notificationDuration: isNotificationDuration(rawDuration)
+        ? rawDuration
+        : "normal",
     };
   } catch {
     return {
@@ -384,7 +444,18 @@ export function loadCachedAppearance(): {
       graphPalette: DEFAULT_APP_SETTINGS.graphPalette,
       graphStyle: "tributary",
       simpleMode: false,
+      notificationDuration: "normal",
     };
+  }
+}
+
+export function saveCachedNotificationDuration(
+  duration: NotificationDuration,
+): void {
+  try {
+    window.localStorage.setItem(NOTIFICATION_DURATION_STORAGE_KEY, duration);
+  } catch {
+    // Ignore storage unavailability in restricted contexts.
   }
 }
 

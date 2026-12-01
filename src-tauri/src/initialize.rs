@@ -18,7 +18,7 @@ pub struct Initialized {
 fn error(code: &'static str, message: &str) -> GitError {
     GitError::new(code, message)
 }
-fn folder_name(name: &str) -> bool {
+pub(crate) fn folder_name(name: &str) -> bool {
     let stem = name
         .split('.')
         .next()
@@ -162,6 +162,85 @@ pub fn create(parent: &Path, name: &str, branch: &str) -> Result<Initialized> {
     }
     Ok(Initialized {
         path: destination.to_string_lossy().into_owned(),
+        branch: branch.into(),
+    })
+}
+
+pub fn initialize_existing(target: &Path, branch: &str) -> Result<Initialized> {
+    if branch.is_empty()
+        || branch == "HEAD"
+        || branch.len() > 255
+        || branch.starts_with('-')
+        || branch.chars().any(char::is_control)
+    {
+        return Err(error("INIT_BRANCH", "La rama inicial no es válida."));
+    }
+    if !target.is_absolute() {
+        return Err(error(
+            "INIT_PARENT",
+            "Selecciona una carpeta existente con ruta absoluta.",
+        ));
+    }
+    let target = target.canonicalize().map_err(|_| {
+        error(
+            "INIT_PARENT",
+            "La carpeta seleccionada no existe o no es accesible.",
+        )
+    })?;
+    if !target.is_dir() {
+        return Err(error(
+            "INIT_PARENT",
+            "Selecciona una carpeta válida para inicializar.",
+        ));
+    }
+    if fs::symlink_metadata(target.join(".git")).is_ok()
+        || (target.join("HEAD").is_file()
+            && target.join("objects").is_dir()
+            && target.join("refs").is_dir())
+    {
+        return Err(error(
+            "INIT_ALREADY_GIT",
+            "Esta carpeta ya es un repositorio Git. Ábrela directamente en lugar de inicializarla.",
+        ));
+    }
+    let _ = parent_path(&target)?;
+    let reference = format!("refs/heads/{branch}");
+    if !run(&target, &["check-ref-format", &reference])?.success {
+        return Err(error("INIT_BRANCH", "La rama inicial no es válida."));
+    }
+    let branch_option = format!("--initial-branch={branch}");
+    let output = run(
+        &target,
+        &[
+            "-c",
+            "core.bare=false",
+            "init",
+            "--quiet",
+            "--template=",
+            "--object-format=sha1",
+            &branch_option,
+            "--",
+            ".",
+        ],
+    )?;
+    if !output.success {
+        return Err(error(
+            "INIT_FAILED",
+            "Git no pudo inicializar la carpeta seleccionada. Los archivos existentes se conservan intactos.",
+        ));
+    }
+    let actual = run(&target, &["symbolic-ref", "HEAD"])?;
+    if !actual.success
+        || actual.bytes != format!("{reference}\n").as_bytes()
+        || !target.join(".git").is_dir()
+    {
+        return Err(error(
+            "INIT_UNCERTAIN",
+            "Git terminó, pero no se pudo verificar la rama inicial. Revisa el repositorio antes de repetir.",
+        ));
+    }
+    Ok(Initialized {
+        path: target.to_string_lossy().into_owned(),
         branch: branch.into(),
     })
 }
@@ -351,6 +430,39 @@ mod tests {
         }
         assert_eq!(fs::read_to_string(file).unwrap(), "keep");
         assert_eq!(fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+    #[test]
+    fn initializes_existing_folder_preserving_files_and_rejects_existing_or_nested_git() {
+        let fixture = Fixture::new();
+        let existing = fixture.0.join("app-existente");
+        fs::create_dir(&existing).unwrap();
+        fs::write(existing.join("README.md"), "# Existente\n").unwrap();
+
+        let initialized = initialize_existing(&existing, "main").unwrap();
+        assert_eq!(
+            PathBuf::from(&initialized.path),
+            existing.canonicalize().unwrap()
+        );
+        assert_eq!(initialized.branch, "main");
+        assert_eq!(
+            fs::read_to_string(existing.join("README.md")).unwrap(),
+            "# Existente\n"
+        );
+        assert!(existing.join(".git").is_dir());
+
+        // Rejects already initialized folder
+        assert_eq!(
+            initialize_existing(&existing, "main").unwrap_err().code,
+            "INIT_ALREADY_GIT"
+        );
+
+        // Rejects nested folder inside existing repo
+        let nested = existing.join("sub");
+        fs::create_dir(&nested).unwrap();
+        assert_eq!(
+            initialize_existing(&nested, "main").unwrap_err().code,
+            "INIT_NESTED"
+        );
     }
     #[test]
     fn initialization_command_does_not_inherit_external_git_storage_or_config() {

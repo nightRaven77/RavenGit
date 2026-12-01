@@ -226,3 +226,21 @@ it("actualizar descarta la revisión sin volver a contactar al servidor", async 
   );
   expect(handlers.onBranches).toHaveBeenCalledOnce();
 });
+it("permite marcar la descarga aditiva de etiquetas nuevas en Pull", async () => {
+  mount();
+  await userEvent.click(
+    await screen.findByRole("checkbox", {
+      name: /Descargar también etiquetas remotas nuevas/,
+    }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Confirmar Fetch y revisar Pull" }),
+  );
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("preview_pull", {
+      id: "fixture",
+      token: options.token,
+      includeTags: true,
+    }),
+  );
+});

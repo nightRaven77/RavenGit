@@ -511,11 +511,51 @@ fn validate_input(url: &str, push: Option<&str>) -> Result<()> {
         Ok(())
     }
 }
+pub(crate) fn fetch_new_tags_safely(repo: &Repository, name: &str) -> Result<Option<String>> {
+    let output = command(
+        repo,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-prune",
+            "--no-prune-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--no-auto-maintenance",
+            "--no-write-commit-graph",
+            "--refmap=",
+            "--",
+            name,
+            "refs/tags/*:refs/tags/*",
+        ],
+        true,
+    )?;
+    if !output.success {
+        return Ok(Some(
+            "Se conservaron sin cambios las etiquetas locales existentes con el mismo nombre; las nuevas se descargaron si no había conflicto."
+                .into(),
+        ));
+    }
+    Ok(None)
+}
+
+#[allow(dead_code)]
 pub fn contact(
     repo: &Repository,
     token: &str,
     name: &str,
     fetch: bool,
+    trusted: bool,
+) -> Result<OperationResult> {
+    contact_with_options(repo, token, name, fetch, false, trusted)
+}
+
+pub fn contact_with_options(
+    repo: &Repository,
+    token: &str,
+    name: &str,
+    fetch: bool,
+    include_tags: bool,
     trusted: bool,
 ) -> Result<OperationResult> {
     let state = checked(repo, token, trusted)?;
@@ -555,11 +595,30 @@ pub fn contact(
             "No se pudo completar el acceso de lectura. Revisa red, permisos, credenciales/helper o claves SSH conocidas desde Git. No se cambian TLS ni la confianza del host; actualiza antes de repetir.",
         ));
     }
+    let mut tag_warning = None;
+    if fetch && include_tags {
+        tag_warning = fetch_new_tags_safely(repo, name)?;
+    }
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|t| t.as_secs());
-    Ok(result(repo,trusted,if fetch{"Fetch completado: referencias de ramas actualizadas sin merge, sin cambiar tu rama ni publicar commits."}else{"Acceso de lectura comprobado. Esto no verifica permisos de publicación ni actualiza el grafo."}.into(),time))
+    let mut outcome = result(
+        repo,
+        trusted,
+        if fetch {
+            if include_tags {
+                "Fetch completado: referencias de ramas y etiquetas nuevas actualizadas sin sobrescribir etiquetas locales ni hacer merge.".into()
+            } else {
+                "Fetch completado: referencias de ramas actualizadas sin merge, sin cambiar tu rama ni publicar commits.".into()
+            }
+        } else {
+            "Acceso de lectura comprobado. Esto no verifica permisos de publicación ni actualiza el grafo.".into()
+        },
+        time,
+    );
+    outcome.warning = tag_warning;
+    Ok(outcome)
 }
 
 #[cfg(test)]
@@ -974,5 +1033,58 @@ mod tests {
         ] {
             assert!(safe_url(value), "{value}");
         }
+    }
+    #[test]
+    fn optional_tag_fetch_imports_new_tags_without_overwriting_local_tags() {
+        let f = Fixture::new();
+        let bare = f.bare();
+        f.add("origin", bare.to_str().unwrap(), None);
+
+        // Create a remote tag v1.0 and v2.0 in another clone, plus a conflicting local v1.0 and local-only v0.9
+        let peer = f.root.join("peer");
+        assert!(command_configured(&f.repo, &[], false, |_| {}).is_ok());
+        let init = std::process::Command::new("git")
+            .args(["clone", bare.to_str().unwrap(), peer.to_str().unwrap()])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let peer_repo = Repository {
+            id: "peer".into(),
+            path: peer.clone(),
+        };
+        let peer_head = crate::git::text(&peer, &["rev-parse", "HEAD"]).unwrap();
+        crate::git::text(&peer, &["tag", "v1.0", peer_head.trim()]).unwrap();
+        fs::write(peer.join("next.txt"), "next\n").unwrap();
+        crate::git::text(&peer, &["config", "user.name", "Peer"]).unwrap();
+        crate::git::text(&peer, &["config", "user.email", "peer@example.invalid"]).unwrap();
+        crate::git::text(&peer, &["add", "next.txt"]).unwrap();
+        crate::git::text(&peer, &["commit", "-m", "next"]).unwrap();
+        crate::git::text(&peer, &["tag", "v2.0"]).unwrap();
+        crate::git::text(&peer, &["push", "origin", "main", "--tags"]).unwrap();
+
+        // Create local v0.9 and local v1.0 pointing to a different commit
+        fs::write(f.repo.path.join("local.txt"), "local\n").unwrap();
+        f.git(&["add", "local.txt"]);
+        f.git(&["commit", "-m", "local commit"]);
+        let local_head = f.git(&["rev-parse", "HEAD"]);
+        f.git(&["tag", "v0.9"]);
+        f.git(&["tag", "v1.0", local_head.trim()]);
+
+        // Default fetch (--no-tags) must not fetch v2.0
+        let s = f.state();
+        contact(&f.repo, &s.token, "origin", true, true).unwrap();
+        assert!(f.git(&["tag", "-l", "v2.0"]).trim().is_empty());
+
+        // Opt-in tag fetch imports v2.0, preserves local v0.9, and never overwrites local v1.0
+        let s2 = f.state();
+        let outcome = contact_with_options(&f.repo, &s2.token, "origin", true, true, true).unwrap();
+        assert!(outcome.warning.is_some());
+        assert_eq!(f.git(&["tag", "-l", "v2.0"]).trim(), "v2.0");
+        assert_eq!(f.git(&["tag", "-l", "v0.9"]).trim(), "v0.9");
+        assert_eq!(
+            f.git(&["rev-parse", "refs/tags/v1.0"]).trim(),
+            local_head.trim()
+        );
+        let _ = peer_repo;
     }
 }

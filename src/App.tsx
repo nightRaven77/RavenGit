@@ -69,21 +69,28 @@ import {
   applyAppearance,
   isGraphPaletteId,
   isGraphStyleId,
+  isNotificationDuration,
   isThemeId,
   loadCachedAppearance,
+  notificationDurationMs,
   resolveGraphColors,
+  saveCachedNotificationDuration,
   type AppSettings,
   type ExternalAppsState,
   type ExternalPreferences,
   type GraphPaletteId,
   type GraphStyleId,
+  type NotificationDuration,
   type SnapshotPreferences,
   type ThemeId,
 } from "./themes";
 import OpenExternalMenu from "./OpenExternalMenu";
 import type { RepositoryLibrary, HistoryPreferences } from "./library";
 import ChangesPanel from "./ChangesPanel";
-import OperationNotice, { type OperationResult } from "./OperationNotice";
+import OperationNotice, {
+  AutoHideBanner,
+  type OperationResult,
+} from "./OperationNotice";
 import CommandBar from "./CommandBar";
 
 const RemotesPanel = lazy(() => import("./RemotesPanel"));
@@ -117,6 +124,7 @@ const ActivityDialog = lazy(() => import("./ActivityDialog"));
 const ShortcutsDialog = lazy(() => import("./ShortcutsDialog"));
 const QuickGuideDialog = lazy(() => import("./QuickGuideDialog"));
 const PullRequestsDialog = lazy(() => import("./PullRequestsDialog"));
+const MovePathDialog = lazy(() => import("./MovePathDialog"));
 import { buildTributaryItems } from "./historyGroups";
 import {
   operationEvent,
@@ -138,6 +146,10 @@ function App() {
   const [simpleMode, setSimpleMode] = useState<boolean>(
     () => loadCachedAppearance().simpleMode,
   );
+  const [notificationDuration, setNotificationDuration] =
+    useState<NotificationDuration>(
+      () => loadCachedAppearance().notificationDuration,
+    );
   const [externalPreferences, setExternalPreferences] =
     useState<ExternalPreferences>(DEFAULT_APP_SETTINGS.external);
   const [externalApps, setExternalApps] = useState<ExternalAppsState | null>(
@@ -152,6 +164,7 @@ function App() {
   const snapshotsTouchedRef = useRef(false);
   const graphStyleTouchedRef = useRef(false);
   const simpleModeTouchedRef = useRef(false);
+  const notificationDurationTouchedRef = useRef(false);
   const startupRestoredRef = useRef(false);
   const lastFocusRefreshRef = useRef(0);
   tabsRef.current = tabs;
@@ -180,6 +193,12 @@ function App() {
   }
   const [writing, setWriting] = useState(false);
   const [creation, setCreation] = useState<"initialize" | "clone" | null>(null);
+  const [creationInitialKind, setCreationInitialKind] = useState<
+    "new" | "existing"
+  >("new");
+  const [creationExistingPath, setCreationExistingPath] = useState("");
+  const [uninitializedFolderPath, setUninitializedFolderPath] = useState("");
+  const [dragHovering, setDragHovering] = useState(false);
   const [tagTarget, setTagTarget] = useState<string | null>(null);
   const [tagPublication, setTagPublication] = useState<
     string | null | undefined
@@ -244,6 +263,7 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [quickGuideOpen, setQuickGuideOpen] = useState(false);
   const [prDialogOpen, setPrDialogOpen] = useState(false);
+  const [movePathOpen, setMovePathOpen] = useState(false);
   const [pullRequestsByRepo, setPullRequestsByRepo] = useState<
     Record<string, PullRequestItem[]>
   >({});
@@ -384,6 +404,11 @@ function App() {
           simpleModeTouchedRef.current = true;
           setSimpleMode(loaded.simpleMode);
         }
+        if (isNotificationDuration(loaded.notificationDuration)) {
+          notificationDurationTouchedRef.current = true;
+          setNotificationDuration(loaded.notificationDuration);
+          saveCachedNotificationDuration(loaded.notificationDuration);
+        }
         if (loaded.external) setExternalPreferences(loaded.external);
         if (loaded.snapshots) {
           snapshotsTouchedRef.current = true;
@@ -434,6 +459,7 @@ function App() {
     nextSnapshots = snapshotPrefs,
     nextStyle = graphStyle,
     nextSimpleMode = simpleMode,
+    nextNotificationDuration = notificationDuration,
   ): AppSettings {
     const payload: AppSettings = {
       version: 1,
@@ -446,6 +472,9 @@ function App() {
     }
     if (simpleModeTouchedRef.current) {
       payload.simpleMode = nextSimpleMode;
+    }
+    if (notificationDurationTouchedRef.current) {
+      payload.notificationDuration = nextNotificationDuration;
     }
     if (snapshotsTouchedRef.current) {
       payload.snapshots = nextSnapshots;
@@ -1052,6 +1081,28 @@ function App() {
       ),
     );
   }
+  function changeNotificationDuration(nextDuration: NotificationDuration) {
+    notificationDurationTouchedRef.current = true;
+    setNotificationDuration(nextDuration);
+    saveCachedNotificationDuration(nextDuration);
+    void persistSettings(
+      buildSettingsPayload(
+        theme,
+        graphPalette,
+        externalPreferences,
+        tabsRef.current,
+        activeTabIdRef.current,
+        snapshotPrefs,
+        graphStyle,
+        simpleMode,
+        nextDuration,
+      ),
+    ).catch((reason) =>
+      setNotice(
+        `No se pudo guardar la duración de notificaciones en disco: ${errorText(reason)}`,
+      ),
+    );
+  }
   async function saveExternalPreferences(nextExternal: ExternalPreferences) {
     setExternalPreferences(nextExternal);
     setExternalApps((current) =>
@@ -1288,6 +1339,8 @@ function App() {
     setBusy(true);
     setError("");
     setNotice("");
+    setUninitializedFolderPath("");
+    let selectedPath = knownPath ?? "";
     try {
       const path =
         knownPath ??
@@ -1297,6 +1350,7 @@ function App() {
           title: "Abrir repositorio Git",
         }));
       if (!path) return false;
+      selectedPath = path;
       if (repo && preferencesRepo === repo.id) {
         try {
           await invoke("save_history_preferences", {
@@ -1447,6 +1501,13 @@ function App() {
       return true;
     } catch (e) {
       if (token === request.current) {
+        const code =
+          typeof e === "object" && e && "code" in e
+            ? String((e as { code?: unknown }).code)
+            : "";
+        if (code === "NOT_WORKTREE" && selectedPath) {
+          setUninitializedFolderPath(selectedPath);
+        }
         setError(errorText(e));
         setPreferencesRepo(preferencesRepo);
       }
@@ -1603,6 +1664,40 @@ function App() {
         else unlisten = fn;
       })
       .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+  const openRepositoryPathRef = useRef(openRepositoryPath);
+  openRepositoryPathRef.current = openRepositoryPath;
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+        const fn = await getCurrentWebview().onDragDropEvent((event) => {
+          if (disposed) return;
+          if (event.payload.type === "enter") {
+            setDragHovering(true);
+          } else if (event.payload.type === "leave") {
+            setDragHovering(false);
+          } else if (event.payload.type === "drop") {
+            setDragHovering(false);
+            const firstPath = event.payload.paths[0];
+            if (firstPath) {
+              void openRepositoryPathRef.current(firstPath);
+            }
+          }
+        });
+        if (disposed) fn();
+        else unlisten = fn;
+      } catch {
+        // Ignora en entornos sin ventana webview nativa (ej. pruebas unitarias).
+      }
+    })();
     return () => {
       disposed = true;
       unlisten?.();
@@ -2264,6 +2359,18 @@ function App() {
         onSelect: () => void choose(),
       },
       {
+        id: "init-existing",
+        category: "Aplicación",
+        label: "Inicializar carpeta existente como repositorio Git…",
+        keywords: ["init", "nuevo", "carpeta", "inicializar"],
+        disabled: busy || loadingMore || writing,
+        onSelect: () => {
+          setCreationExistingPath("");
+          setCreationInitialKind("existing");
+          setCreation("initialize");
+        },
+      },
+      {
         id: "new-tab-repo",
         category: "Pestañas",
         label: "Abrir repositorio en nueva pestaña…",
@@ -2316,6 +2423,14 @@ function App() {
         label: "Git LFS y Submódulos…",
         disabled: !repo || writing,
         onSelect: () => setLfsSubmodulesOpen(true),
+      },
+      {
+        id: "move-repo-path",
+        category: "Repositorio",
+        label: "Mover carpeta o archivo en el repositorio…",
+        keywords: ["renombrar", "carpeta", "archivo", "git mv", "mover"],
+        disabled: !repo?.trusted || writing,
+        onSelect: () => setMovePathOpen(true),
       },
       {
         id: "undo-op",
@@ -2534,6 +2649,33 @@ function App() {
             }}
             currentPath={repo?.path}
             onOpen={choose}
+            onInitializeExisting={() => {
+              setCreationExistingPath("");
+              setCreationInitialKind("existing");
+              setCreation("initialize");
+            }}
+            onMoved={async (oldPath, newPath) => {
+              const currentTabs = tabsRef.current;
+              const movedTab = currentTabs.find(
+                (item) => item.snapshot.path === oldPath,
+              );
+              if (movedTab) {
+                const wasActive =
+                  movedTab.snapshot.id === activeTabIdRef.current;
+                const remaining = currentTabs.filter(
+                  (item) => item.snapshot.path !== oldPath,
+                );
+                tabsTouchedRef.current = true;
+                tabsRef.current = remaining;
+                const nextActiveId = wasActive ? null : activeTabIdRef.current;
+                activeTabIdRef.current = nextActiveId;
+                setTabs(remaining);
+                setActiveTabId(nextActiveId);
+                if (wasActive) applyTabUi(null);
+                persistTabState(remaining, nextActiveId);
+                await choose(newPath);
+              }
+            }}
             onClose={() => setLibraryOpen(false)}
             onForgot={(path) => {
               if (path === repo?.path) setPreferencesRepo(null);
@@ -2548,8 +2690,10 @@ function App() {
             theme={theme}
             graphPalette={graphPalette}
             graphStyle={graphStyle}
+            notificationDuration={notificationDuration}
             onChange={changeAppearance}
             onChangeGraphStyle={changeGraphStyle}
+            onChangeNotificationDuration={changeNotificationDuration}
             onClose={() => setAppearanceOpen(false)}
           />
         )}
@@ -2595,9 +2739,15 @@ function App() {
         )}
         {creation && (
           <InitializeDialog
-            key={`creation:${creation}`}
+            key={`creation:${creation}:${creationInitialKind}:${creationExistingPath}`}
             mode={creation}
-            onClose={() => setCreation(null)}
+            initialKind={creationInitialKind}
+            initialExistingPath={creationExistingPath}
+            onClose={() => {
+              setCreation(null);
+              setCreationExistingPath("");
+              setCreationInitialKind("new");
+            }}
             onLock={setWriting}
             onOpen={choose}
           />
@@ -2621,6 +2771,20 @@ function App() {
             onClose={() => setStashOpen(false)}
             onLock={setWriting}
             onUpdated={refresh}
+          />
+        )}
+        {repo && movePathOpen && (
+          <MovePathDialog
+            key={`move-path:${repo.id}`}
+            repoId={repo.id}
+            initialSource=""
+            onClose={() => setMovePathOpen(false)}
+            onLock={setWriting}
+            onMoved={async (outcome) => {
+              setNotice(outcome.message);
+              setChangesRevision((value) => value + 1);
+              await refreshWip(repo.id);
+            }}
           />
         )}
         {repo && worktreeOpen && (
@@ -2814,6 +2978,7 @@ function App() {
               const found = branches.find((r) => r.name === branchRef);
               if (found) jump(found.hash);
             }}
+            onBranchCreated={refresh}
             onClose={() => setPrDialogOpen(false)}
           />
         )}
@@ -2908,38 +3073,33 @@ function App() {
               </button>
             </div>
           )}
-          {operationResults.length > 0 && (
-            <section
-              className="operation-results"
-              aria-label="Resultados de operaciones"
-              tabIndex={0}
-            >
-              {operationResults.map((result) => (
-                <OperationNotice
-                  key={result.id}
-                  result={result}
-                  onClose={() =>
-                    setOperationResults((current) =>
-                      current.filter((item) => item.id !== result.id),
-                    )
-                  }
-                />
-              ))}
-            </section>
-          )}
           {error && (
             <div className="banner error" role="alert">
               <ExclamationTriangleIcon />
               <span>{error}</span>
-              <button onClick={() => setError("")} aria-label="Cerrar error">
-                ×
-              </button>
-            </div>
-          )}
-          {notice && (
-            <div className="banner notice" role="status">
-              {notice}
-              <button onClick={() => setNotice("")} aria-label="Cerrar aviso">
+              {uninitializedFolderPath && (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    const target = uninitializedFolderPath;
+                    setError("");
+                    setUninitializedFolderPath("");
+                    setCreationExistingPath(target);
+                    setCreationInitialKind("existing");
+                    setCreation("initialize");
+                  }}
+                >
+                  Inicializar repositorio aquí…
+                </button>
+              )}
+              <button
+                onClick={() => {
+                  setError("");
+                  setUninitializedFolderPath("");
+                }}
+                aria-label="Cerrar error"
+              >
                 ×
               </button>
             </div>
@@ -2966,7 +3126,11 @@ function App() {
         simpleMode={simpleMode}
         onToggleSimpleMode={toggleSimpleMode}
         onOpenLibrary={() => setLibraryOpen(true)}
-        onCreateRepo={(mode) => setCreation(mode)}
+        onCreateRepo={(mode) => {
+          setCreationExistingPath("");
+          setCreationInitialKind("new");
+          setCreation(mode);
+        }}
         onSelectView={setView}
         onGoSync={goSync}
         onOpenRestore={() => setRestoreOpen(true)}
@@ -2995,9 +3159,11 @@ function App() {
           refreshKey={changesRevision}
           active={view === "changes"}
           repoId={repo.id}
+          autoHideMs={notificationDurationMs(notificationDuration)}
           onLock={setWriting}
           onCommitted={refresh}
           onBranches={() => setView("branches")}
+          onOpenStash={() => setStashOpen(true)}
           onTrustChange={(allowed) => updateRepoTrust(repo.id, allowed)}
           onFileHistory={(targetPath) =>
             setFileHistoryTarget({
@@ -3634,6 +3800,38 @@ function App() {
         onIgnoreWhitespaceChange={setCommitIgnoreWhitespace}
         onContextLinesChange={setCommitContextLines}
       />
+      {(operationResults.length > 0 || notice) && (
+        <div className="toast-stack" aria-label="Notificaciones">
+          {notice && (
+            <AutoHideBanner
+              message={notice}
+              autoHideMs={notificationDurationMs(notificationDuration)}
+              onClose={() => setNotice("")}
+              closeLabel="Cerrar aviso"
+            />
+          )}
+          {operationResults.length > 0 && (
+            <section
+              className="operation-results"
+              aria-label="Resultados de operaciones"
+              tabIndex={0}
+            >
+              {operationResults.map((result) => (
+                <OperationNotice
+                  key={result.id}
+                  result={result}
+                  autoHideMs={notificationDurationMs(notificationDuration)}
+                  onClose={() =>
+                    setOperationResults((current) =>
+                      current.filter((item) => item.id !== result.id),
+                    )
+                  }
+                />
+              ))}
+            </section>
+          )}
+        </div>
+      )}
       <StatusBar
         repo={repo}
         busy={busy}
@@ -3646,6 +3844,16 @@ function App() {
         onAuthorizeRepo={(repoId) => setTrustPromptRepoId(repoId)}
         onRetrySavePreferences={() => setSaveAttempt((value) => value + 1)}
       />
+      {dragHovering && (
+        <div className="drop-overlay" role="status" aria-live="polite">
+          <div className="drop-overlay-card">
+            <OpenInNewWindowIcon aria-hidden="true" />
+            <span>
+              Suelta una carpeta para abrir o inicializar el repositorio
+            </span>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

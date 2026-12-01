@@ -36,6 +36,7 @@ export default function RemotesPanel({
   const [confirm, setConfirm] = useState<"fetch" | "remove" | "save" | null>(
     null,
   );
+  const [includeTagsOnFetch, setIncludeTagsOnFetch] = useState(false);
   const [fetched, setFetched] = useState<
     Record<string, { url: string; time: number }>
   >({});
@@ -468,7 +469,10 @@ export default function RemotesPanel({
                 <button
                   className="button primary"
                   disabled={!allowed || !remote.fetchAllowed || !!draft}
-                  onClick={() => setConfirm("fetch")}
+                  onClick={() => {
+                    setIncludeTagsOnFetch(false);
+                    setConfirm("fetch");
+                  }}
                 >
                   Fetch…
                 </button>
@@ -523,9 +527,20 @@ export default function RemotesPanel({
                   </code>
                   <p>
                     Descargar objetos y actualizar referencias remotas de ramas.
-                    No fusiona, no publica, no descarga etiquetas ni elimina
-                    referencias obsoletas.
+                    No fusiona, no publica ni elimina referencias obsoletas.
                   </p>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={includeTagsOnFetch}
+                      disabled={busy}
+                      onChange={(event) =>
+                        setIncludeTagsOnFetch(event.target.checked)
+                      }
+                    />{" "}
+                    Descargar también etiquetas remotas nuevas (sin sobrescribir
+                    locales)
+                  </label>
                 </>
               ) : (
                 <p>
@@ -562,6 +577,9 @@ export default function RemotesPanel({
                               token: state!.token,
                               name: remote.name,
                               fetch: true,
+                              ...(includeTagsOnFetch
+                                ? { includeTags: true }
+                                : {}),
                             },
                         confirm === "fetch" ? remote.name : undefined,
                       );

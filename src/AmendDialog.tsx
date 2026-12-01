@@ -169,19 +169,31 @@ export default function AmendDialog({
   return (
     <dialog
       ref={dialog}
-      className="operation-dialog amend-dialog"
+      className="operation-dialog dialog-md amend-dialog"
       aria-labelledby="amend-title"
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <div className="panel-heading">
-        <h2 id="amend-title">Reemplazar último commit · Amend</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">ÚLTIMO COMMIT</span>
+          <h2 id="amend-title">Reemplazar último commit · Amend</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
-      </div>
+      </header>
       <p>
         No crea un commit adicional: reemplaza el último de la rama. Conserva su
         autor e incluye todo el index actual; los cambios sin preparar quedan

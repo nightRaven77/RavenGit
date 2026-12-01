@@ -135,17 +135,29 @@ export default function TagDialog({
   return (
     <dialog
       ref={dialog}
-      className="operation-dialog"
+      className="operation-dialog dialog-md"
       aria-labelledby="tag-title"
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="tag-title">Crear etiqueta ligera</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">ETIQUETAS LOCALES</span>
+          <h2 id="tag-title">Crear etiqueta ligera</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>

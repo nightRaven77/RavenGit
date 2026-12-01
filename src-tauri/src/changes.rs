@@ -1051,12 +1051,15 @@ pub fn discard_lines(
     )?;
     Ok(outcome(repo, trusted, None))
 }
-pub fn stage_files(
+/// Validates trust, selection uniqueness, and path safety for a batch index mutation.
+fn prepare_batch_selection(
     repo: &Repository,
     token: &str,
     paths: &[String],
     trusted: bool,
-) -> Result<MutationResult> {
+    area: Area,
+    empty_message: &str,
+) -> Result<(IndexTransaction, Changes, Vec<u8>)> {
     if !trusted {
         return Err(failure(
             "TRUST_REQUIRED",
@@ -1064,10 +1067,7 @@ pub fn stage_files(
         ));
     }
     if paths.is_empty() {
-        return Err(failure(
-            "INVALID_SELECTION",
-            "Selecciona al menos un archivo sin preparar.",
-        ));
+        return Err(failure("INVALID_SELECTION", empty_message));
     }
     let transaction = IndexTransaction::start(repo)?;
     let state = checked(repo, token, trusted, true)?;
@@ -1085,9 +1085,12 @@ pub fn stage_files(
                 "La selección contiene archivos repetidos. Actualiza.",
             ));
         }
-        let current = entry(&state, path, Area::Unstaged)?;
+        let current = entry(&state, path, area)?;
         let full = validated_path(repo, path)?;
-        if current.submodule || fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()) {
+        if current.submodule
+            || (matches!(area, Area::Unstaged)
+                && fs::symlink_metadata(&full).is_ok_and(|m| m.is_dir()))
+        {
             return Err(failure(
                 "UNSUPPORTED_TYPE",
                 "Submódulos y repositorios anidados no se preparan en esta fase.",
@@ -1099,12 +1102,65 @@ pub fn stage_files(
         input.extend_from_slice(path.as_bytes());
         input.push(0);
     }
+    Ok((transaction, state, input))
+}
+pub fn stage_files(
+    repo: &Repository,
+    token: &str,
+    paths: &[String],
+    trusted: bool,
+) -> Result<MutationResult> {
+    let (transaction, _, input) = prepare_batch_selection(
+        repo,
+        token,
+        paths,
+        trusted,
+        Area::Unstaged,
+        "Selecciona al menos un archivo sin preparar.",
+    )?;
     write_git(
         repo,
         &transaction.temporary,
         &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
         Some(input),
     )?;
+    checked(repo, token, trusted, true)?;
+    transaction.install()?;
+    Ok(outcome(repo, trusted, None))
+}
+/// Unstages multiple staged files in a single reviewed index transaction.
+pub fn unstage_files(
+    repo: &Repository,
+    token: &str,
+    paths: &[String],
+    trusted: bool,
+) -> Result<MutationResult> {
+    let (transaction, state, input) = prepare_batch_selection(
+        repo,
+        token,
+        paths,
+        trusted,
+        Area::Staged,
+        "No hay archivos preparados seleccionados para quitar.",
+    )?;
+    let args: &[&str] = if state.head.is_some() {
+        &[
+            "restore",
+            "--source=HEAD",
+            "--staged",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]
+    } else {
+        &[
+            "rm",
+            "--cached",
+            "-q",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ]
+    };
+    write_git(repo, &transaction.temporary, args, Some(input))?;
     checked(repo, token, trusted, true)?;
     transaction.install()?;
     Ok(outcome(repo, trusted, None))
@@ -2160,6 +2216,64 @@ mod tests {
                 total: 3,
                 operation: None,
             }
+        );
+    }
+
+    #[test]
+    fn unstage_files_clears_multiple_staged_entries_with_and_without_head() {
+        // Without HEAD (unborn branch)
+        let unborn = Fixture::new();
+        unborn.file("a.txt", "uno\n");
+        unborn.file("b.txt", "dos\n");
+        unborn.git(&["add", "a.txt", "b.txt"]);
+        let state = read(&unborn.0, true).unwrap();
+        let after = unstage_files(
+            &unborn.0,
+            &state.token,
+            &["a.txt".to_string(), "b.txt".to_string()],
+            true,
+        )
+        .unwrap()
+        .changes
+        .unwrap();
+        assert!(
+            after
+                .entries
+                .iter()
+                .all(|e| e.index_status == '?' && e.untracked)
+        );
+
+        // With existing HEAD commit
+        let f = Fixture::new();
+        f.base();
+        f.file("c.txt", "tres\n");
+        f.git(&["add", "--all"]);
+        f.git(&["commit", "-m", "base"]);
+        f.modified();
+        f.file("c.txt", "tres editado\n");
+        f.file("nuevo.txt", "cuatro\n");
+        f.git(&["add", "--all"]);
+        let state = read(&f.0, true).unwrap();
+        assert!(unstage_files(&f.0, &state.token, &["c.txt".to_string()], false).is_err());
+
+        let after = unstage_files(
+            &f.0,
+            &state.token,
+            &[
+                "archivo ü.txt".to_string(),
+                "c.txt".to_string(),
+                "nuevo.txt".to_string(),
+            ],
+            true,
+        )
+        .unwrap()
+        .changes
+        .unwrap();
+        assert!(
+            after
+                .entries
+                .iter()
+                .all(|e| e.index_status == ' ' || e.untracked)
         );
     }
 }

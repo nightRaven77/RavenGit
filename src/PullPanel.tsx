@@ -28,6 +28,7 @@ export default function PullPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [includeTagsOnFetch, setIncludeTagsOnFetch] = useState(false);
   const request = useRef(0);
   const flight = useRef(false);
   const allowed = !!state?.trusted && !state.restriction && !busy && !loading;
@@ -112,11 +113,13 @@ export default function PullPanel({
         const next = await invoke<PullPreview>("preview_pull", {
           id: repoId,
           token: state.token,
+          ...(includeTagsOnFetch ? { includeTags: true } : {}),
         });
         setReview(next);
         resultMessage =
           "Fetch completado. No se han integrado cambios: revisa los commits y confirma el merge por separado.";
-        setNotice(resultMessage);
+        resultWarning = next.tagsWarning ?? "";
+        setNotice([resultMessage, resultWarning].filter(Boolean).join(" "));
       } else {
         const result = await invoke<BranchOutcome>("integrate_pull", {
           id: repoId,
@@ -258,6 +261,18 @@ export default function PullPanel({
                 referencia vinculada. No cambia tus archivos, el índice, la rama
                 activa ni FETCH_HEAD. No hace merge automáticamente.
               </p>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={includeTagsOnFetch}
+                  disabled={busy || loading}
+                  onChange={(event) =>
+                    setIncludeTagsOnFetch(event.target.checked)
+                  }
+                />{" "}
+                Descargar también etiquetas remotas nuevas (sin sobrescribir
+                locales)
+              </label>
               <button
                 className="button primary"
                 disabled={!allowed}

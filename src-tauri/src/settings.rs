@@ -27,9 +27,14 @@ pub const THEMES: [&str; 7] = [
 
 pub const GRAPH_PALETTES: [&str; 5] = ["kraken", "identity", "neon", "pastel", "accessible"];
 pub const GRAPH_STYLES: [&str; 2] = ["tributary", "compact"];
+pub const NOTIFICATION_DURATIONS: [&str; 3] = ["normal", "long", "manual"];
 
 fn default_graph_style() -> String {
     "tributary".into()
+}
+
+fn default_notification_duration() -> String {
+    "normal".into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +75,8 @@ pub struct AppSettings {
     #[serde(default = "default_graph_style")]
     pub graph_style: String,
     pub simple_mode: bool,
+    #[serde(default = "default_notification_duration")]
+    pub notification_duration: String,
     pub external: ExternalPreferences,
     pub open_tabs: Vec<String>,
     pub active_tab: Option<String>,
@@ -84,6 +91,7 @@ impl Default for AppSettings {
             graph_palette: "kraken".into(),
             graph_style: default_graph_style(),
             simple_mode: false,
+            notification_duration: default_notification_duration(),
             external: ExternalPreferences::default(),
             open_tabs: Vec::new(),
             active_tab: None,
@@ -128,6 +136,7 @@ pub fn validate(settings: &AppSettings) -> Result<()> {
         || !THEMES.contains(&settings.theme.as_str())
         || !GRAPH_PALETTES.contains(&settings.graph_palette.as_str())
         || !GRAPH_STYLES.contains(&settings.graph_style.as_str())
+        || !NOTIFICATION_DURATIONS.contains(&settings.notification_duration.as_str())
         || settings.open_tabs.len() > MAX_OPEN_TABS
         || settings.open_tabs.iter().any(|path| !valid_path(path))
         || settings
@@ -281,6 +290,7 @@ mod tests {
             graph_palette: "neon".into(),
             graph_style: "compact".into(),
             simple_mode: true,
+            notification_duration: "long".into(),
             external: ExternalPreferences {
                 preferred_editor_id: Some("antigravity".into()),
                 preferred_terminal_id: Some("iterm2".into()),
@@ -316,6 +326,7 @@ mod tests {
         assert_eq!(legacy.snapshots, SnapshotPreferences::default());
         assert_eq!(legacy.graph_style, "tributary");
         assert!(!legacy.simple_mode);
+        assert_eq!(legacy.notification_duration, "normal");
     }
 
     #[test]
@@ -336,6 +347,10 @@ mod tests {
             },
             AppSettings {
                 graph_style: "unknown-style".into(),
+                ..AppSettings::default()
+            },
+            AppSettings {
+                notification_duration: "forever".into(),
                 ..AppSettings::default()
             },
             AppSettings {

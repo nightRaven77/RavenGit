@@ -225,18 +225,30 @@ export default function ConflictRestoreDialog({
   return (
     <dialog
       ref={element}
-      className="operation-dialog restore-dialog"
+      className="operation-dialog dialog-lg restore-dialog"
       aria-labelledby="restore-title"
       aria-busy={busy || loading}
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === element.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="restore-title">Recuperar respaldo de conflicto</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">RESPALDO DE CONFLICTOS</span>
+          <h2 id="restore-title">Recuperar respaldo de conflicto</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>

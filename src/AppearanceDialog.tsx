@@ -4,10 +4,12 @@ import { layoutGraph, graphPixelWidth } from "./graph";
 import {
   GRAPH_PALETTES,
   GRAPH_STYLES,
+  NOTIFICATION_DURATIONS,
   THEMES,
   resolveGraphColors,
   type GraphPaletteId,
   type GraphStyleId,
+  type NotificationDuration,
   type ThemeId,
 } from "./themes";
 import type { Commit } from "./types";
@@ -16,8 +18,10 @@ interface Props {
   theme: ThemeId;
   graphPalette: GraphPaletteId;
   graphStyle?: GraphStyleId;
+  notificationDuration?: NotificationDuration;
   onChange: (theme: ThemeId, graphPalette: GraphPaletteId) => void;
   onChangeGraphStyle?: (style: GraphStyleId) => void;
+  onChangeNotificationDuration?: (duration: NotificationDuration) => void;
   onClose: () => void;
 }
 
@@ -56,8 +60,10 @@ export default function AppearanceDialog({
   theme,
   graphPalette,
   graphStyle = "tributary",
+  notificationDuration = "normal",
   onChange,
   onChangeGraphStyle,
+  onChangeNotificationDuration,
   onClose,
 }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -97,6 +103,9 @@ export default function AppearanceDialog({
       onCancel={(event) => {
         event.preventDefault();
         onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === dialog.current) onClose();
       }}
     >
       <header>
@@ -268,6 +277,27 @@ export default function AppearanceDialog({
               className="palette-card"
               aria-pressed={graphStyle === item.id}
               onClick={() => onChangeGraphStyle?.(item.id)}
+            >
+              <strong>{item.name}</strong>
+              <small>{item.description}</small>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section
+        className="appearance-section"
+        aria-label="Duración de notificaciones"
+      >
+        <h3>Duración de notificaciones</h3>
+        <div className="graph-style-grid">
+          {NOTIFICATION_DURATIONS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="palette-card"
+              aria-pressed={notificationDuration === item.id}
+              onClick={() => onChangeNotificationDuration?.(item.id)}
             >
               <strong>{item.name}</strong>
               <small>{item.description}</small>

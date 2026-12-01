@@ -19,22 +19,31 @@ export default function InitializeDialog({
   onLock,
   onOpen,
   mode = "initialize",
+  initialKind,
+  initialExistingPath = "",
 }: {
   onClose: () => void;
   onLock: (busy: boolean) => void;
   onOpen: (path: string) => Promise<boolean>;
   mode?: "initialize" | "clone";
+  initialKind?: "new" | "existing";
+  initialExistingPath?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const flight = useRef(false);
   const manualParent = useRef(false);
   const manualName = useRef(false);
+  const [initKind, setInitKind] = useState<"new" | "existing">(
+    initialKind ?? (initialExistingPath ? "existing" : "new"),
+  );
+  const [existingPath, setExistingPath] = useState(initialExistingPath);
   const [parent, setParent] = useState("");
   const [name, setName] = useState("");
   const [branch, setBranch] = useState("main");
   const [url, setUrl] = useState("");
   const [accounts, setAccounts] = useState<SshAccounts | null>(null);
   const cloning = mode === "clone";
+  const existingMode = !cloning && initKind === "existing";
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -102,26 +111,77 @@ export default function InitializeDialog({
   return (
     <dialog
       ref={dialog}
-      className="operation-dialog"
+      className="operation-dialog dialog-md"
       aria-labelledby="initialize-title"
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="initialize-title">
-          {cloning ? "Clonar repositorio" : "Nuevo repositorio"}
-        </h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">REPOSITORIO LOCAL</span>
+          <h2 id="initialize-title">
+            {cloning ? "Clonar repositorio" : "Nuevo repositorio"}
+          </h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>
         {cloning
           ? "Descarga un repositorio a una carpeta nueva. No sobrescribe destinos existentes ni publica cambios."
-          : "Crea una carpeta nueva y un repositorio vacío. No sobrescribe destinos existentes, no hace commits ni contacta servidores."}
+          : existingMode
+            ? "Inicializa Git dentro de una carpeta existente conservando todos sus archivos actuales. No hace commits ni contacta servidores."
+            : "Crea una carpeta nueva y un repositorio vacío. No sobrescribe destinos existentes, no hace commits ni contacta servidores."}
       </p>
+      {!cloning && !created && (
+        <div
+          className="dialog-segmented"
+          role="group"
+          aria-label="Modo de inicialización"
+          style={{ marginBottom: 12 }}
+        >
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            aria-pressed={initKind === "new"}
+            onClick={() => {
+              setInitKind("new");
+              setConfirmed(false);
+              setAttempted(false);
+              setError("");
+            }}
+          >
+            Carpeta nueva
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={busy}
+            aria-pressed={initKind === "existing"}
+            onClick={() => {
+              setInitKind("existing");
+              setConfirmed(false);
+              setAttempted(false);
+              setError("");
+            }}
+          >
+            Carpeta existente
+          </button>
+        </div>
+      )}
       {error && (
         <p className="banner error" role="alert">
           {error}
@@ -215,46 +275,80 @@ export default function InitializeDialog({
               )}
             </>
           )}
-          <button
-            className="button"
-            disabled={busy}
-            onClick={() =>
-              void act(async () => {
-                const path = await open({
-                  directory: true,
-                  multiple: false,
-                  title: "Elegir carpeta contenedora",
-                  defaultPath: parent || undefined,
-                });
-                if (path) {
-                  manualParent.current = true;
-                  setParent(path);
-                  setConfirmed(false);
-                  setAttempted(false);
+          {existingMode ? (
+            <>
+              <button
+                type="button"
+                className="button"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    const selected = await open({
+                      directory: true,
+                      multiple: false,
+                      title: "Elegir carpeta existente",
+                      defaultPath: existingPath || parent || undefined,
+                    });
+                    if (selected) {
+                      setExistingPath(selected);
+                      setConfirmed(false);
+                      setAttempted(false);
+                    }
+                  })
                 }
-              })
-            }
-          >
-            Elegir carpeta contenedora…
-          </button>
-          <p>
-            Ubicación contenedora: <code>{parent || "Sin seleccionar"}</code>
-          </p>
-          <label>
-            Nombre de la carpeta nueva
-            <input
-              autoFocus={!cloning}
-              value={name}
-              maxLength={100}
-              disabled={busy}
-              onChange={(event) => {
-                setName(event.target.value);
-                manualName.current = !!event.target.value;
-                setConfirmed(false);
-                setAttempted(false);
-              }}
-            />
-          </label>
+              >
+                Elegir carpeta existente…
+              </button>
+              <p>
+                Carpeta seleccionada:{" "}
+                <code>{existingPath || "Sin seleccionar"}</code>
+              </p>
+            </>
+          ) : (
+            <>
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    const path = await open({
+                      directory: true,
+                      multiple: false,
+                      title: "Elegir carpeta contenedora",
+                      defaultPath: parent || undefined,
+                    });
+                    if (path) {
+                      manualParent.current = true;
+                      setParent(path);
+                      setConfirmed(false);
+                      setAttempted(false);
+                    }
+                  })
+                }
+              >
+                Elegir carpeta contenedora…
+              </button>
+              <p>
+                Ubicación contenedora:{" "}
+                <code>{parent || "Sin seleccionar"}</code>
+              </p>
+              <label>
+                Nombre de la carpeta nueva
+                <input
+                  autoFocus={!cloning}
+                  value={name}
+                  maxLength={100}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    manualName.current = !!event.target.value;
+                    setConfirmed(false);
+                    setAttempted(false);
+                  }}
+                />
+              </label>
+            </>
+          )}
           {!cloning && (
             <label>
               Rama inicial
@@ -273,9 +367,11 @@ export default function InitializeDialog({
           <p>
             Destino:{" "}
             <code>
-              {parent
-                ? `${parent.replace(/[\\/]$/, "")}/${name || "…"}`
-                : "Elige una carpeta contenedora"}
+              {existingMode
+                ? existingPath || "Elige una carpeta existente"
+                : parent
+                  ? `${parent.replace(/[\\/]$/, "")}/${name || "…"}`
+                  : "Elige una carpeta contenedora"}
             </code>
           </p>
           <p>
@@ -315,7 +411,9 @@ export default function InitializeDialog({
             />{" "}
             {cloning
               ? "Confío en el origen, mi configuración y mis filtros Git; confirmo descargar y crear el destino indicado."
-              : "Confirmo la ubicación, la carpeta nueva y la rama inicial."}
+              : existingMode
+                ? "Confirmo inicializar Git en la carpeta existente conservando sus archivos."
+                : "Confirmo la ubicación, la carpeta nueva y la rama inicial."}
           </label>
           <button
             className="button primary"
@@ -323,9 +421,11 @@ export default function InitializeDialog({
               busy ||
               attempted ||
               !confirmed ||
-              !parent ||
-              !name.trim() ||
-              !(cloning ? url.trim() : branch.trim())
+              (existingMode
+                ? !existingPath.trim() || !branch.trim()
+                : !parent ||
+                  !name.trim() ||
+                  !(cloning ? url.trim() : branch.trim()))
             }
             onClick={() =>
               void act(async () => {
@@ -339,13 +439,23 @@ export default function InitializeDialog({
                   status: "progress",
                   title: cloning
                     ? "Clonando repositorio…"
-                    : "Creando repositorio…",
+                    : existingMode
+                      ? "Inicializando carpeta…"
+                      : "Creando repositorio…",
                   message: "RavenGit espera la confirmación de Git.",
                 });
                 try {
                   const value = await invoke<Initialized>(
-                    cloning ? "clone_repository" : "initialize_repository",
-                    cloning ? { parent, name, url } : { parent, name, branch },
+                    cloning
+                      ? "clone_repository"
+                      : existingMode
+                        ? "initialize_existing_repository"
+                        : "initialize_repository",
+                    cloning
+                      ? { parent, name, url }
+                      : existingMode
+                        ? { path: existingPath, branch }
+                        : { parent, name, branch },
                   );
                   emitOperation({
                     id: operationId,
@@ -381,7 +491,9 @@ export default function InitializeDialog({
               ? busy && attempted
                 ? "Clonando repositorio…"
                 : "Confirmar clonado"
-              : "Crear repositorio"}
+              : existingMode
+                ? "Inicializar repositorio"
+                : "Crear repositorio"}
           </button>
         </>
       )}

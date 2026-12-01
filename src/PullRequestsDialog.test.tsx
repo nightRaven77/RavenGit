@@ -134,3 +134,88 @@ it("bloquea consultas de PRs cuando el repositorio no está autorizado", async (
   await userEvent.click(authBtn);
   expect(onAuthorize).toHaveBeenCalledTimes(1);
 });
+
+it("permite consultar incidencias y crear una rama basada en la incidencia", async () => {
+  api.mockImplementation(async (command) => {
+    if (command === "read_forge_info") return baseInfo;
+    if (command === "fetch_forge_issues") {
+      return {
+        provider: "github",
+        repoSlug: "nightRaven77/RavenGit",
+        fetchedAt: 1_795_650_100,
+        items: [
+          {
+            number: 88,
+            title: "Corregir barra lateral",
+            state: "open",
+            author: "erick",
+            labels: ["bug"],
+            url: "https://github.com/nightRaven77/RavenGit/issues/88",
+            updatedAt: "2026-11-28T10:00:00Z",
+            suggestedBranch: "fix/88-corregir-barra-lateral",
+          },
+        ],
+      };
+    }
+    if (command === "read_branches") {
+      return {
+        token: "branches-tok",
+        trusted: true,
+        current: "main",
+        head: "a".repeat(40),
+        branches: [{ name: "main", hash: "a".repeat(40) }],
+        restriction: null,
+      };
+    }
+    if (command === "edit_branch") {
+      return { message: "Rama creada.", warning: null };
+    }
+    return null;
+  });
+
+  const onBranchCreated = vi.fn().mockResolvedValue(true);
+  render(
+    <PullRequestsDialog
+      repoId="repo-1"
+      repoName="RavenGit"
+      branches={["refs/heads/main"]}
+      onLoaded={vi.fn()}
+      onAuthorize={vi.fn()}
+      onJumpToBranch={vi.fn()}
+      onBranchCreated={onBranchCreated}
+      onClose={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(
+    await screen.findByRole("tab", { name: "Incidencias / Issues" }),
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Consultar incidencias" }),
+  );
+  expect(await screen.findByText("Corregir barra lateral")).toBeTruthy();
+
+  await userEvent.click(screen.getByRole("button", { name: "Crear rama…" }));
+  const branchInput = screen.getByRole("textbox", {
+    name: "Nombre de la nueva rama",
+  }) as HTMLInputElement;
+  expect(branchInput.value).toBe("fix/88-corregir-barra-lateral");
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Confirmar creación de rama" }),
+  );
+
+  await waitFor(() => {
+    expect(api).toHaveBeenCalledWith("edit_branch", {
+      id: "repo-1",
+      token: "branches-tok",
+      edit: { kind: "create", name: "fix/88-corregir-barra-lateral" },
+    });
+    expect(api).toHaveBeenCalledWith("edit_branch", {
+      id: "repo-1",
+      token: "branches-tok",
+      edit: { kind: "switch", name: "fix/88-corregir-barra-lateral" },
+    });
+  });
+  expect(onBranchCreated).toHaveBeenCalledOnce();
+});

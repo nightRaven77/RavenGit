@@ -223,6 +223,7 @@ export interface PullPreview {
   url: string;
   fetchedAt: number;
   merge: MergePreview;
+  tagsWarning?: string | null;
 }
 export type RebasePreview = {
   token: string;
@@ -578,4 +579,77 @@ export interface PullRequestsOutcome {
   repoSlug: string;
   items: PullRequestItem[];
   fetchedAt: number;
+}
+export interface IssueItem {
+  number: number;
+  title: string;
+  state: string;
+  author: string;
+  labels: string[];
+  url: string;
+  updatedAt: string;
+  suggestedBranch: string;
+}
+export interface IssuesOutcome {
+  provider: ForgeProvider;
+  repoSlug: string;
+  items: IssueItem[];
+  fetchedAt: number;
+}
+export type GitignoreTarget = "repoGitignore" | "localExclude";
+export interface GitignorePreview {
+  target: GitignoreTarget;
+  targetPath: string;
+  pattern: string;
+  alreadyPresent: boolean;
+  tracked: boolean;
+  willCreateFile: boolean;
+  previewLines: string[];
+}
+export interface GitignoreOutcome {
+  targetPath: string;
+  pattern: string;
+  added: boolean;
+  untrackPerformed: boolean;
+  changes: ChangesState | null;
+  message: string;
+}
+export interface AssumeUnchangedState {
+  trusted: boolean;
+  paths: string[];
+}
+export interface AssumeUnchangedOutcome {
+  state: AssumeUnchangedState;
+  changes: ChangesState | null;
+  message: string;
+}
+export interface PathMovePreview {
+  source: string;
+  destination: string;
+  isDir: boolean;
+  tracked: boolean;
+  willCreateParents: boolean;
+  affectedCount: number;
+}
+export interface PathMoveOutcome {
+  source: string;
+  destination: string;
+  usedGitMv: boolean;
+  changes: ChangesState | null;
+  message: string;
+}
+export interface WorktreeBatchItem {
+  path: string;
+  untracked: boolean;
+  deleted: boolean;
+  summary: string;
+}
+export interface WorktreeBatchPlan {
+  token: string;
+  items: WorktreeBatchItem[];
+}
+export interface WorktreeBatchOutcome {
+  result: MutationResult;
+  count: number;
+  message: string;
 }

@@ -594,14 +594,18 @@ pub fn resolve_target(
     }
 }
 
-fn clean_repo_path(path: &Path) -> Result<PathBuf> {
+fn clean_existing_path(path: &Path, require_dir: bool) -> Result<PathBuf> {
     let canonical = path.canonicalize().map_err(|_| {
         GitError::new(
             "PATH_INVALID",
-            "La carpeta del repositorio ya no existe o no es accesible.",
+            if require_dir {
+                "La carpeta del repositorio ya no existe o no es accesible."
+            } else {
+                "El archivo ya no existe en el árbol de trabajo."
+            },
         )
     })?;
-    if !canonical.is_dir() {
+    if require_dir && !canonical.is_dir() {
         return Err(GitError::new(
             "PATH_INVALID",
             "La ruta del repositorio no es una carpeta válida.",
@@ -617,6 +621,14 @@ fn clean_repo_path(path: &Path) -> Result<PathBuf> {
         }
     }
     Ok(canonical)
+}
+
+fn clean_repo_path(path: &Path) -> Result<PathBuf> {
+    clean_existing_path(path, true)
+}
+
+fn clean_entry_path(path: &Path) -> Result<PathBuf> {
+    clean_existing_path(path, false)
 }
 
 #[cfg(target_os = "macos")]
@@ -731,6 +743,54 @@ fn build_command(repo_path: &Path, target: &ExternalApp) -> Command {
     }
 }
 
+fn build_file_command(file_path: &Path, target: &ExternalApp) -> Command {
+    match target.kind {
+        ExternalKind::Explorer => {
+            #[cfg(target_os = "macos")]
+            {
+                let mut cmd = Command::new("open");
+                cmd.arg("-R").arg(file_path);
+                cmd
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let mut cmd = Command::new(&target.command);
+                cmd.arg(format!("/select,{}", file_path.to_string_lossy()));
+                cmd
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let mut cmd = Command::new(&target.command);
+                cmd.arg(file_path.parent().unwrap_or(file_path));
+                cmd
+            }
+        }
+        ExternalKind::Editor | ExternalKind::Terminal => build_command(file_path, target),
+    }
+}
+
+fn spawn_external_target(
+    command: &mut Command,
+    target: &ExternalApp,
+    failure_message: String,
+) -> Result<OpenExternalOutcome> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    command
+        .spawn()
+        .map_err(|_| git::GitError::new("EXTERNAL_LAUNCH_FAILED", failure_message))?;
+
+    Ok(OpenExternalOutcome {
+        app_id: target.id.clone(),
+        app_name: target.name.clone(),
+        kind: target.kind,
+        message: format!("Abierto en {}", target.name),
+    })
+}
+
 pub fn open_path(
     path: &Path,
     kind: ExternalKind,
@@ -742,24 +802,11 @@ pub fn open_path(
     let target = resolve_target(&state, kind, app_id)?;
 
     let mut command = build_command(&repo_path, &target);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    command.spawn().map_err(|_| {
-        git::GitError::new(
-            "EXTERNAL_LAUNCH_FAILED",
-            format!("No se pudo abrir {} para este repositorio.", target.name),
-        )
-    })?;
-
-    Ok(OpenExternalOutcome {
-        app_id: target.id,
-        app_name: target.name.clone(),
-        kind: target.kind,
-        message: format!("Abierto en {}", target.name),
-    })
+    spawn_external_target(
+        &mut command,
+        &target,
+        format!("No se pudo abrir {} para este repositorio.", target.name),
+    )
 }
 
 pub fn open_in(
@@ -769,6 +816,39 @@ pub fn open_in(
     preferences: &ExternalPreferences,
 ) -> Result<OpenExternalOutcome> {
     open_path(&repo.path, kind, app_id, preferences)
+}
+
+/// Opens a repository file in an external editor or reveals it in the system file explorer.
+pub fn open_file_in(
+    repo: &Repository,
+    relative_path: &str,
+    kind: ExternalKind,
+    app_id: Option<&str>,
+    preferences: &ExternalPreferences,
+) -> Result<OpenExternalOutcome> {
+    if kind == ExternalKind::Terminal {
+        return Err(GitError::new(
+            "INVALID_KIND",
+            "Solo se puede abrir un archivo en un editor o mostrarlo en el explorador.",
+        ));
+    }
+    let full = crate::changes::validated_path(repo, relative_path)?;
+    if std::fs::symlink_metadata(&full).is_err() {
+        return Err(GitError::new(
+            "PATH_INVALID",
+            "El archivo ya no existe en el árbol de trabajo.",
+        ));
+    }
+    let file_path = clean_entry_path(&full)?;
+    let state = detect_apps(preferences);
+    let target = resolve_target(&state, kind, app_id)?;
+
+    let mut command = build_file_command(&file_path, &target);
+    spawn_external_target(
+        &mut command,
+        &target,
+        format!("No se pudo abrir «{relative_path}» en {}.", target.name),
+    )
 }
 
 #[cfg(test)]
@@ -931,5 +1011,43 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, "PATH_INVALID");
+    }
+
+    #[test]
+    fn open_file_in_rejects_traversal_and_missing_files_before_spawning() {
+        let fixture = Fixture::new();
+        let repo = Repository {
+            id: "r".into(),
+            path: fixture.0.clone(),
+        };
+        let err_traversal = open_file_in(
+            &repo,
+            "../fuera.txt",
+            ExternalKind::Editor,
+            None,
+            &ExternalPreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err_traversal.code, "INVALID_PATH");
+
+        let err_missing = open_file_in(
+            &repo,
+            "no-existe.txt",
+            ExternalKind::Explorer,
+            None,
+            &ExternalPreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err_missing.code, "PATH_INVALID");
+
+        let err_terminal = open_file_in(
+            &repo,
+            "archivo.txt",
+            ExternalKind::Terminal,
+            None,
+            &ExternalPreferences::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err_terminal.code, "INVALID_KIND");
     }
 }

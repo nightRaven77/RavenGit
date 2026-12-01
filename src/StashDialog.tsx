@@ -229,11 +229,23 @@ export default function StashDialog({
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="stash-title">Stash</h2>
-        <button className="button" onClick={close} disabled={busy}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">ÁRBOL DE TRABAJO</span>
+          <h2 id="stash-title">Stash</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          onClick={close}
+          disabled={busy}
+        >
+          ×
         </button>
       </header>
       <p>Guarda cambios temporalmente y restáuralos cuando los necesites.</p>

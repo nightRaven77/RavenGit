@@ -209,17 +209,29 @@ export default function ReplayDialog({
   return (
     <dialog
       ref={dialog}
-      className="operation-dialog"
+      className="operation-dialog dialog-md"
       aria-labelledby="replay-title"
       onCancel={(event) => {
         event.preventDefault();
         close();
       }}
+      onClick={(event) => {
+        if (event.target === dialog.current && !busy) close();
+      }}
     >
-      <header>
-        <h2 id="replay-title">Cherry-pick y revert</h2>
-        <button className="button" disabled={busy} onClick={close}>
-          Cerrar
+      <header className="dialog-header">
+        <div>
+          <span className="dialog-eyebrow">HISTORIAL LOCAL</span>
+          <h2 id="replay-title">Cherry-pick y revert</h2>
+        </div>
+        <button
+          type="button"
+          className="modal-close"
+          aria-label="Cerrar"
+          disabled={busy}
+          onClick={close}
+        >
+          ×
         </button>
       </header>
       <p>

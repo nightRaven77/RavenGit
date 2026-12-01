@@ -26,6 +26,40 @@ pub struct Plan {
     pub target_content: String,
     pub is_redo: bool,
     pub backup_id: String,
+    #[serde(default)]
+    pub untracked: bool,
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(skip)]
+    pub(crate) raw_target: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchItem {
+    pub path: String,
+    pub untracked: bool,
+    pub deleted: bool,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchPlan {
+    pub token: String,
+    pub items: Vec<BatchItem>,
+    #[serde(skip)]
+    pub(crate) plans: Vec<Plan>,
+    #[serde(skip)]
+    pub(crate) paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchOutcome {
+    pub result: MutationResult,
+    pub count: usize,
+    pub message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,7 +161,8 @@ pub fn check_status(repo: &Repository, path: &str, trusted: bool) -> Result<Rest
     }
     let state = changes::read(repo, true)?;
     let entry = state.entries.iter().find(|e| e.path == path);
-    let can_restore = entry.is_some_and(|e| !e.untracked && e.worktree_status != ' ');
+    let can_restore = entry
+        .is_some_and(|e| !e.conflict && !e.submodule && (e.untracked || e.worktree_status != ' '));
     let latest = latest_backup(repo, path);
     let can_redo = latest.is_some();
     let last_backup = latest.map(|(_, m)| m.id);
@@ -175,7 +210,7 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
         Vec::new()
     };
 
-    let (target_bytes, backup_id, diff_text) = if !is_redo {
+    let (target_bytes, backup_id, diff_text, is_untracked, is_deleted) = if !is_redo {
         let entry = state
             .entries
             .iter()
@@ -186,46 +221,81 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
                     "El archivo no figura en los cambios de trabajo.",
                 )
             })?;
+        if entry.conflict || entry.submodule {
+            return Err(error(
+                "UNSUPPORTED_TYPE",
+                "Resuelve conflictos o gestiona submódulos antes de restaurar.",
+            ));
+        }
         if entry.untracked {
-            return Err(error(
-                "UNTRACKED_FILE",
-                "Los archivos sin seguimiento no admiten restauración del índice.",
-            ));
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| error("TIME", "Error de reloj de sistema."))?
+                .as_nanos() as u64;
+            let id = format!("ravengit-restore-{}-{}", slugify(path), timestamp);
+            let preview_diff = match std::str::from_utf8(&current_bytes) {
+                Ok(text) => {
+                    let mut out =
+                        format!("--- a/{path} (archivo nuevo sin seguimiento)\n+++ /dev/null\n");
+                    let lines: Vec<&str> = text.lines().take(120).collect();
+                    for line in &lines {
+                        out.push('-');
+                        out.push_str(line);
+                        out.push('\n');
+                    }
+                    if text.lines().count() > 120 {
+                        out.push_str("… (vista previa truncada)\n");
+                    }
+                    out
+                }
+                Err(_) => format!(
+                    "--- a/{path} (archivo binario nuevo, {} bytes)\n+++ /dev/null\n",
+                    current_bytes.len()
+                ),
+            };
+            (Vec::new(), id, preview_diff, true, false)
+        } else {
+            if entry.worktree_status == ' ' {
+                return Err(error(
+                    "NO_CHANGES",
+                    "El archivo no tiene modificaciones en el árbol de trabajo que restaurar.",
+                ));
+            }
+
+            // Obtener contenido del índice
+            let index_content = git::run(&repo.path, &["show", &format!(":{path}")])
+                .or_else(|_| git::run(&repo.path, &["show", &format!("HEAD:{path}")]))
+                .map_err(|_| {
+                    error(
+                        "INDEX_READ",
+                        "No se pudo leer la versión registrada del archivo.",
+                    )
+                })?;
+
+            if full.exists() && current_bytes == index_content {
+                return Err(error(
+                    "ALREADY_RESTORED",
+                    "El archivo actual ya coincide exactamente con la versión del índice.",
+                ));
+            }
+
+            let diff_bytes = git::run(&repo.path, &["diff", "--", path]).unwrap_or_default();
+            let diff_str = String::from_utf8_lossy(&diff_bytes).to_string();
+
+            let timestamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| error("TIME", "Error de reloj de sistema."))?
+                .as_nanos() as u64;
+            let id = format!("ravengit-restore-{}-{}", slugify(path), timestamp);
+
+            (
+                index_content,
+                id,
+                diff_str,
+                false,
+                entry.worktree_status == 'D',
+            )
         }
-        if entry.worktree_status == ' ' {
-            return Err(error(
-                "NO_CHANGES",
-                "El archivo no tiene modificaciones en el árbol de trabajo que restaurar.",
-            ));
-        }
-
-        // Obtener contenido del índice
-        let index_content = git::run(&repo.path, &["show", &format!(":{path}")])
-            .or_else(|_| git::run(&repo.path, &["show", &format!("HEAD:{path}")]))
-            .map_err(|_| {
-                error(
-                    "INDEX_READ",
-                    "No se pudo leer la versión registrada del archivo.",
-                )
-            })?;
-
-        if current_bytes == index_content {
-            return Err(error(
-                "ALREADY_RESTORED",
-                "El archivo actual ya coincide exactamente con la versión del índice.",
-            ));
-        }
-
-        let diff_bytes = git::run(&repo.path, &["diff", "--", path]).unwrap_or_default();
-        let diff_str = String::from_utf8_lossy(&diff_bytes).to_string();
-
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| error("TIME", "Error de reloj de sistema."))?
-            .as_nanos() as u64;
-        let id = format!("ravengit-restore-{}-{}", slugify(path), timestamp);
-
-        (index_content, id, diff_str)
     } else {
         // Redo: recuperar del último respaldo
         let (backup_dir, meta) = latest_backup(repo, path).ok_or_else(|| {
@@ -238,7 +308,7 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
         let content = fs::read(&backup_file)
             .map_err(|_| error("BACKUP_READ", "No se pudo leer el contenido del respaldo."))?;
 
-        if current_bytes == content {
+        if full.exists() && current_bytes == content {
             return Err(error(
                 "ALREADY_APPLIED",
                 "El archivo actual ya contiene los cambios del respaldo.",
@@ -256,7 +326,7 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
             meta.id
         );
 
-        (content, id, diff_str)
+        (content, id, diff_str, false, false)
     };
 
     let current_hash = hash_bytes(&current_bytes);
@@ -267,9 +337,13 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
     token_hasher.update(path.as_bytes());
     token_hasher.update(current_hash.as_bytes());
     token_hasher.update(target_hash.as_bytes());
-    token_hasher.update([if is_redo { 1u8 } else { 0u8 }]);
+    token_hasher.update([
+        if is_redo { 1u8 } else { 0u8 },
+        if is_untracked { 1u8 } else { 0u8 },
+    ]);
     let token = format!("{:x}", token_hasher.finalize());
 
+    let raw_target = Some(target_bytes.clone());
     let current_content_str =
         String::from_utf8(current_bytes).unwrap_or_else(|_| "(Contenido binario)".into());
     let target_content_str =
@@ -283,6 +357,9 @@ pub fn preview(repo: &Repository, path: &str, is_redo: bool, trusted: bool) -> R
         target_content: target_content_str,
         is_redo,
         backup_id,
+        untracked: is_untracked,
+        deleted: is_deleted,
+        raw_target,
     })
 }
 
@@ -385,6 +462,10 @@ pub fn execute(repo: &Repository, plan: Plan, trusted: bool) -> Result<Outcome> 
         ));
     }
 
+    execute_unchecked(repo, plan, true)
+}
+
+fn execute_unchecked(repo: &Repository, plan: Plan, read_updated_changes: bool) -> Result<Outcome> {
     let full = changes::validated_path(repo, &plan.path)?;
     let root = restore_root(repo)?;
 
@@ -393,7 +474,10 @@ pub fn execute(repo: &Repository, plan: Plan, trusted: bool) -> Result<Outcome> 
     } else {
         Vec::new()
     };
-    let target_bytes = plan.target_content.as_bytes();
+    let target_bytes = plan
+        .raw_target
+        .as_deref()
+        .unwrap_or(plan.target_content.as_bytes());
 
     write_backup_entry(
         &root,
@@ -404,57 +488,81 @@ pub fn execute(repo: &Repository, plan: Plan, trusted: bool) -> Result<Outcome> 
         plan.is_redo,
     )?;
 
-    // Escribir archivo de destino en el árbol de trabajo
-    if target_bytes.is_empty() && !plan.is_redo {
-        // Si el archivo no existía en el índice (caso de eliminación o vacío)
-        let mut tf = File::create(&full)
-            .map_err(|_| error("RESTORE_WRITE", "No se pudo actualizar el archivo."))?;
-        tf.write_all(target_bytes)
-            .and_then(|_| tf.sync_all())
-            .map_err(|_| error("RESTORE_WRITE", "No se pudo sincronizar el archivo."))?;
+    // Escribir o eliminar archivo de destino en el árbol de trabajo
+    if !plan.is_redo && plan.untracked {
+        if full.exists() {
+            fs::remove_file(&full).map_err(|_| {
+                error(
+                    "RESTORE_WRITE",
+                    "No se pudo eliminar el archivo sin seguimiento del árbol de trabajo.",
+                )
+            })?;
+        }
     } else {
         let parent = full
             .parent()
             .ok_or_else(|| error("PATH", "Ruta sin directorio padre."))?;
-        let temp_path = parent.join(format!(".ravengit-tmp-{}", plan.backup_id));
-        let mut tf = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&temp_path)
-            .map_err(|_| {
+        if !parent.exists() {
+            fs::create_dir_all(parent).map_err(|_| {
                 error(
                     "RESTORE_WRITE",
-                    "No se pudo crear archivo temporal de restauración.",
+                    "No se pudieron recrear las carpetas contenedoras.",
                 )
             })?;
-        tf.write_all(target_bytes)
-            .and_then(|_| tf.sync_all())
-            .map_err(|_| {
-                error(
-                    "RESTORE_WRITE",
-                    "No se pudo escribir archivo temporal de restauración.",
-                )
-            })?;
-        drop(tf);
+        }
+        if target_bytes.is_empty() && !plan.is_redo {
+            let mut tf = File::create(&full)
+                .map_err(|_| error("RESTORE_WRITE", "No se pudo actualizar el archivo."))?;
+            tf.write_all(target_bytes)
+                .and_then(|_| tf.sync_all())
+                .map_err(|_| error("RESTORE_WRITE", "No se pudo sincronizar el archivo."))?;
+        } else {
+            let temp_path = parent.join(format!(".ravengit-tmp-{}", plan.backup_id));
+            let mut tf = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&temp_path)
+                .map_err(|_| {
+                    error(
+                        "RESTORE_WRITE",
+                        "No se pudo crear archivo temporal de restauración.",
+                    )
+                })?;
+            tf.write_all(target_bytes)
+                .and_then(|_| tf.sync_all())
+                .map_err(|_| {
+                    error(
+                        "RESTORE_WRITE",
+                        "No se pudo escribir archivo temporal de restauración.",
+                    )
+                })?;
+            drop(tf);
 
-        fs::rename(&temp_path, &full)
-            .or_else(|_| {
-                // En Windows a veces rename sobre un archivo existente requiere remove previo
-                let _ = fs::remove_file(&full);
-                fs::rename(&temp_path, &full)
-            })
-            .map_err(|_| {
-                error(
-                    "RESTORE_WRITE",
-                    "No se pudo reemplazar el archivo con la versión restaurada.",
-                )
-            })?;
+            fs::rename(&temp_path, &full)
+                .or_else(|_| {
+                    let _ = fs::remove_file(&full);
+                    fs::rename(&temp_path, &full)
+                })
+                .map_err(|_| {
+                    error(
+                        "RESTORE_WRITE",
+                        "No se pudo reemplazar el archivo con la versión restaurada.",
+                    )
+                })?;
+        }
     }
 
-    let updated_changes = changes::read(repo, true).ok();
+    let updated_changes = if read_updated_changes {
+        changes::read(repo, true).ok()
+    } else {
+        None
+    };
     let message = if plan.is_redo {
         "Cambios rehechos exitosamente desde el respaldo.".to_string()
+    } else if plan.untracked {
+        "Archivo sin seguimiento descartado. Se guardó una copia de seguridad para rehacer."
+            .to_string()
     } else {
         "Archivo restaurado con éxito. Se guardó una copia de seguridad para rehacer.".to_string()
     };
@@ -468,6 +576,88 @@ pub fn execute(repo: &Repository, plan: Plan, trusted: bool) -> Result<Outcome> 
         backup: plan.backup_id,
         is_redo: plan.is_redo,
         message,
+    })
+}
+
+pub fn preview_batch(repo: &Repository, paths: &[String], trusted: bool) -> Result<BatchPlan> {
+    if !trusted {
+        return Err(error(
+            "TRUST_REQUIRED",
+            "Autoriza este repositorio antes de modificar el árbol de trabajo.",
+        ));
+    }
+    if paths.is_empty() {
+        return Err(error(
+            "EMPTY_SELECTION",
+            "Selecciona al menos un archivo para deshacer cambios.",
+        ));
+    }
+    let mut unique_paths = Vec::with_capacity(paths.len());
+    for raw in paths {
+        if !unique_paths.contains(raw) {
+            unique_paths.push(raw.clone());
+        }
+    }
+    let mut plans = Vec::with_capacity(unique_paths.len());
+    let mut items = Vec::with_capacity(unique_paths.len());
+    let mut hasher = Sha256::new();
+    for path in &unique_paths {
+        let plan = preview(repo, path, false, true)?;
+        hasher.update(plan.token.as_bytes());
+        let summary = if plan.untracked {
+            "Descartar archivo nuevo (con respaldo)".to_string()
+        } else if plan.deleted {
+            "Restaurar archivo eliminado".to_string()
+        } else {
+            "Restaurar a versión del índice".to_string()
+        };
+        items.push(BatchItem {
+            path: plan.path.clone(),
+            untracked: plan.untracked,
+            deleted: plan.deleted,
+            summary,
+        });
+        plans.push(plan);
+    }
+    Ok(BatchPlan {
+        token: format!("{:x}", hasher.finalize()),
+        items,
+        plans,
+        paths: unique_paths,
+    })
+}
+
+pub fn execute_batch(repo: &Repository, plan: BatchPlan, trusted: bool) -> Result<BatchOutcome> {
+    if !trusted {
+        return Err(error(
+            "TRUST_REQUIRED",
+            "Autoriza este repositorio antes de modificar el árbol de trabajo.",
+        ));
+    }
+    let fresh = preview_batch(repo, &plan.paths, true)?;
+    if fresh.token != plan.token {
+        return Err(error(
+            "STALE_RESTORE",
+            "Uno o más archivos cambiaron desde la vista previa. Actualiza antes de continuar.",
+        ));
+    }
+    let count = plan.plans.len();
+    for item_plan in plan.plans {
+        execute_unchecked(repo, item_plan, false)?;
+    }
+    let updated_changes = changes::read(repo, true).ok();
+    Ok(BatchOutcome {
+        result: MutationResult {
+            commit_hash: None,
+            changes: updated_changes,
+            warning: None,
+        },
+        count,
+        message: if count == 1 {
+            "Se deshicieron los cambios de 1 archivo (con respaldo).".into()
+        } else {
+            format!("Se deshicieron los cambios de {count} archivos (con respaldo).")
+        },
     })
 }
 
@@ -564,5 +754,39 @@ mod tests {
         let redo_outcome = execute(&f.0, fresh_redo, true).unwrap();
         assert!(redo_outcome.is_redo);
         assert_eq!(f.read("tracked.txt"), "linea 1\nlinea 2 modificada\n");
+    }
+
+    #[test]
+    fn discards_untracked_and_restores_deleted_with_batch_support() {
+        let f = Fixture::new();
+        f.file("keep.txt", "uno\n");
+        f.file("deleted.txt", "contenido original\n");
+        f.git(&["add", "keep.txt", "deleted.txt"]);
+        f.git(&["commit", "-m", "base"]);
+
+        f.file("keep.txt", "dos\n");
+        fs::remove_file(f.0.path.join("deleted.txt")).unwrap();
+        f.file("nuevo.txt", "temporal\n");
+
+        let batch = preview_batch(
+            &f.0,
+            &["keep.txt".into(), "deleted.txt".into(), "nuevo.txt".into()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(batch.items.len(), 3);
+        assert!(batch.items[2].untracked);
+        assert!(batch.items[1].deleted);
+
+        let outcome = execute_batch(&f.0, batch, true).unwrap();
+        assert_eq!(outcome.count, 3);
+        assert_eq!(f.read("keep.txt"), "uno\n");
+        assert_eq!(f.read("deleted.txt"), "contenido original\n");
+        assert!(!f.0.path.join("nuevo.txt").exists());
+
+        // Rehacer permite recuperar el archivo nuevo descartado desde su respaldo
+        let redo_nuevo = preview(&f.0, "nuevo.txt", true, true).unwrap();
+        execute(&f.0, redo_nuevo, true).unwrap();
+        assert_eq!(f.read("nuevo.txt"), "temporal\n");
     }
 }

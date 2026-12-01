@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ExclamationTriangleIcon } from "@radix-ui/react-icons";
 import DiffViewer from "./DiffViewer";
+import DialogBanner from "./DialogBanner";
 import type { MutationResult } from "./types";
 import { emitOperation, nextOperationId } from "./operations";
 
@@ -44,12 +44,14 @@ export default function AmendDialog({
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(true),
     [busy, setBusy] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [error, setError] = useState(""),
     [notice, setNotice] = useState("");
   const [completed, setCompleted] = useState(false);
   async function load() {
     const sequence = ++request.current;
     setLoading(true);
+    setLoadFailed(false);
     setError("");
     setPlan(null);
     setInitialPublishedRefs(null);
@@ -62,9 +64,13 @@ export default function AmendDialog({
       if (sequence === request.current) {
         setMessage(initial.message);
         setInitialPublishedRefs(initial.publishedRefs ?? []);
+        setLoadFailed(false);
       }
     } catch (error) {
-      if (sequence === request.current) setError(messageOf(error));
+      if (sequence === request.current) {
+        setLoadFailed(true);
+        setError(messageOf(error));
+      }
     } finally {
       if (sequence === request.current) setLoading(false);
     }
@@ -199,35 +205,46 @@ export default function AmendDialog({
         autor e incluye todo el index actual; los cambios sin preparar quedan
         fuera. Los hooks pueden validar o modificar el contenido.
       </p>
-      <div className="banner warning">
+      <DialogBanner variant="warning">
         Reescribe historial. Si el commit ya fue compartido, coordina con tus
         colaboradores. No se ejecuta Fetch ni Push y no se habilita publicación
         forzada.
-      </div>
+      </DialogBanner>
       {publishedRefs.length > 0 && (
-        <section
-          className="banner error amend-published-warning"
-          aria-label="Advertencia de commit publicado"
-        >
-          <ExclamationTriangleIcon aria-hidden="true" />
-          <span>
-            <strong>Commit presente en referencias remotas.</strong> El commit
-            aparece en referencias remotas locales:{" "}
-            <code>{publishedRefs.join(", ")}</code>. Reemplazarlo reescribirá
-            historia compartida. No se consultó la red.
-          </span>
+        <section aria-label="Advertencia de commit publicado">
+          <DialogBanner
+            variant="error"
+            role="status"
+            autoScroll={false}
+            className="amend-published-warning"
+          >
+            <span>
+              <strong>Commit presente en referencias remotas.</strong> El commit
+              aparece en referencias remotas locales:{" "}
+              <code>{publishedRefs.join(", ")}</code>. Reemplazarlo reescribirá
+              historia compartida. No se consultó la red.
+            </span>
+          </DialogBanner>
         </section>
       )}
       {loading && <p role="status">Leyendo último commit…</p>}
       {error && (
-        <div className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </div>
+        </DialogBanner>
       )}
       {notice && (
-        <div className="banner" role="status">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </div>
+        </DialogBanner>
       )}
       {!completed && (
         <>
@@ -237,7 +254,7 @@ export default function AmendDialog({
             rows={6}
             maxLength={65536}
             value={message}
-            disabled={busy || loading}
+            disabled={busy || loading || loadFailed}
             onChange={(event) => {
               setMessage(event.target.value);
               setPlan(null);
@@ -254,7 +271,7 @@ export default function AmendDialog({
             </button>
             <button
               className="button"
-              disabled={busy || loading || !message.trim()}
+              disabled={busy || loading || loadFailed || !message.trim()}
               onClick={() => void run(false)}
             >
               Revisar amend

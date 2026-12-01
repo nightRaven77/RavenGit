@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { FileBlame } from "./types";
 
 export interface BlameDialogProps {
@@ -144,9 +145,13 @@ export default function BlameDialog({
       </div>
 
       {error && (
-        <div className="banner error" role="alert">
-          <span>{error}</span>
-        </div>
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
+          {error}
+        </DialogBanner>
       )}
 
       <div className="blame-table-wrap" aria-busy={busy}>

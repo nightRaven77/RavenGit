@@ -235,7 +235,14 @@ pub fn list(repo: &Repository, trusted: bool) -> Result<WorktreesState> {
         .map(ToString::to_string)
         .collect::<Vec<_>>();
     let worktrees = parse_porcelain(&raw, &repo.path);
-    let restriction = check_locks(repo)?;
+    let has_head = git::text(&repo.path, &["rev-parse", "--verify", "HEAD"]).is_ok();
+    let restriction = check_locks(repo)?.or_else(|| {
+        if !has_head {
+            Some("Crea al menos un commit antes de crear worktrees adicionales.".into())
+        } else {
+            None
+        }
+    });
     Ok(WorktreesState {
         trusted,
         current_path: canonical_or_raw(&repo.path).to_string_lossy().into_owned(),
@@ -899,5 +906,22 @@ mod tests {
         let pruned = prune(&repo, true).unwrap();
         assert_eq!(pruned.state.worktrees.len(), 1);
         assert!(!pruned.state.worktrees.iter().any(|wt| wt.prunable));
+    }
+
+    #[test]
+    fn list_reports_restriction_on_unborn_repository_without_commits() {
+        let f = Fixture::new();
+        let repo_dir = f.0.join("repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        f.git(&repo_dir, &["init", "-b", "main"]);
+        let repo = Repository {
+            id: "unborn-wt".into(),
+            path: repo_dir,
+        };
+        let state = list(&repo, true).unwrap();
+        assert_eq!(
+            state.restriction.as_deref(),
+            Some("Crea al menos un commit antes de crear worktrees adicionales.")
+        );
     }
 }

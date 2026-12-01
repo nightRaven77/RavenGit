@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { PathMoveOutcome, PathMovePreview } from "./types";
 import { emitOperation, nextOperationId } from "./operations";
 
@@ -189,13 +190,17 @@ export default function MovePathDialog({
         {loading && <p role="status">Validando destino…</p>}
 
         {error && (
-          <div className="banner error" role="alert">
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
             {error}
-          </div>
+          </DialogBanner>
         )}
 
         {preview && !loading && (
-          <div className="banner notice" role="status">
+          <DialogBanner variant="notice">
             <span>
               Se moverá{" "}
               <strong>
@@ -209,7 +214,7 @@ export default function MovePathDialog({
                 ? " Se crearán las carpetas intermedias."
                 : ""}
             </span>
-          </div>
+          </DialogBanner>
         )}
       </div>
 

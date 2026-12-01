@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import DialogBanner from "./DialogBanner";
 import { suggestedRepositoryName } from "./repositoryName";
 import { sshHost, withSshHost, type SshAccounts } from "./sshAccounts";
 import { emitOperation, nextOperationId } from "./operations";
@@ -183,9 +184,13 @@ export default function InitializeDialog({
         </div>
       )}
       {error && (
-        <p className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {created ? (
         <>
@@ -198,10 +203,10 @@ export default function InitializeDialog({
               : "No tiene commits ni remotos."}
           </p>
           {created.warning && (
-            <p className="banner" role="status">
+            <DialogBanner variant="warning">
               {created.warning} Cierra este diálogo para revisar las referencias
               del repositorio abierto.
-            </p>
+            </DialogBanner>
           )}
           <button
             className="button primary"

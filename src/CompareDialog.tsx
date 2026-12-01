@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import DiffViewer from "./DiffViewer";
 import ImageDiffViewer, { isImageAssetPath } from "./ImageDiffViewer";
 import type {
@@ -187,9 +188,13 @@ export default function CompareDialog({
       </header>
 
       {error && (
-        <div className="banner error" role="alert">
-          <span>{error}</span>
-        </div>
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
+          {error}
+        </DialogBanner>
       )}
 
       <div className="search-dialog-split">

@@ -212,3 +212,86 @@ it("finalizar recuperación exige reconocer el resultado y envía su token", asy
     }),
   );
 });
+
+it("muestra restricción temprana con acceso directo a Cambios y Ramas si no hay commit previo", async () => {
+  const onGoChanges = vi.fn();
+  const onGoBranches = vi.fn();
+  api.mockImplementation(async (command) => {
+    if (command === "read_stash") {
+      return {
+        trusted: true,
+        entries: [],
+        recovery: null,
+        restriction: "Stash requiere una rama local con al menos un commit.",
+        hasHead: false,
+        branch: "main",
+        trackedChanges: 0,
+        untrackedChanges: 1,
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+
+  render(
+    <StashDialog
+      repoId="fixture"
+      onClose={vi.fn()}
+      onLock={vi.fn()}
+      onUpdated={vi.fn(async () => true)}
+      onGoChanges={onGoChanges}
+      onGoBranches={onGoBranches}
+    />,
+  );
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.className).toContain("banner warning");
+  expect(alert.textContent).toContain(
+    "Stash requiere una rama local con al menos un commit.",
+  );
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Revisar guardado",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+
+  await userEvent.click(screen.getByRole("button", { name: "Ir a Cambios" }));
+  expect(onGoChanges).toHaveBeenCalledOnce();
+  await userEvent.click(screen.getByRole("button", { name: "Ir a Ramas" }));
+  expect(onGoBranches).toHaveBeenCalledOnce();
+});
+
+it("advierte de inmediato si no hay cambios pendientes o si solo hay untracked sin marcar", async () => {
+  api.mockImplementation(async (command) => {
+    if (command === "read_stash") {
+      return {
+        trusted: true,
+        entries: [],
+        recovery: null,
+        restriction: null,
+        hasHead: true,
+        branch: "main",
+        trackedChanges: 0,
+        untrackedChanges: 2,
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+
+  mount();
+  await screen.findByText(/Solo hay archivos sin seguimiento \(2\)/);
+  await userEvent.type(
+    screen.getByLabelText("Descripción del stash"),
+    "Borrador",
+  );
+  const reviewBtn = screen.getByRole("button", {
+    name: "Revisar guardado",
+  }) as HTMLButtonElement;
+  expect(reviewBtn.disabled).toBe(true);
+
+  await userEvent.click(
+    screen.getByLabelText("Incluir archivos sin seguimiento"),
+  );
+  expect(reviewBtn.disabled).toBe(false);
+});

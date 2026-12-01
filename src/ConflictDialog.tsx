@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import { emitOperation, nextOperationId } from "./operations";
 import {
   hasConflictMarkers,
@@ -330,9 +331,13 @@ export default function ConflictDialog({
         reaplicado. Una etapa ausente no equivale a un archivo vacío.
       </p>
       {error && (
-        <p className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {!view && !error ? (
         <p role="status">Leyendo versiones del conflicto…</p>
@@ -373,7 +378,9 @@ export default function ConflictDialog({
           <p>{prepared?.message ?? saved.message}</p>
           {busy && <p>Comprobando preparación de la resolución…</p>}
           {prepared?.warning && (
-            <p className="banner warning">{prepared.warning}</p>
+            <DialogBanner variant="warning" role="alert">
+              {prepared.warning}
+            </DialogBanner>
           )}
           <p>
             Respaldo persistente: <code>{saved.backup}</code>

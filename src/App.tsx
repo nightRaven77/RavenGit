@@ -146,7 +146,7 @@ const ActivityDialog = lazy(() => import("./ActivityDialog"));
 const ShortcutsDialog = lazy(() => import("./ShortcutsDialog"));
 const QuickGuideDialog = lazy(() => import("./QuickGuideDialog"));
 const PullRequestsDialog = lazy(() => import("./PullRequestsDialog"));
-const MovePathDialog = lazy(() => import("./MovePathDialog"));
+import MovePathDialog from "./MovePathDialog";
 import { buildTributaryItems } from "./historyGroups";
 import {
   activityEvent,
@@ -2959,6 +2959,14 @@ function App() {
             onClose={() => setStashOpen(false)}
             onLock={setWriting}
             onUpdated={refresh}
+            onGoChanges={() => {
+              setStashOpen(false);
+              setView("changes");
+            }}
+            onGoBranches={() => {
+              setStashOpen(false);
+              setView("branches");
+            }}
           />
         )}
         {repo && movePathOpen && (

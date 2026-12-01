@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import type {
   BranchOutcome,
   PullOptions,
@@ -298,49 +299,62 @@ export default function PullPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <div className="banner error" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </div>
+            </DialogBanner>
           )}
           {warningBanner && (
-            <div className="banner warning" role="alert">
-              <span>{warningBanner}</span>
-              <div className="pull-quick-actions">
-                {onChanges && (
+            <DialogBanner
+              variant="warning"
+              role="alert"
+              actions={
+                <>
+                  {onChanges && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || loading}
+                      onClick={onChanges}
+                    >
+                      Ir a Cambios
+                    </button>
+                  )}
+                  {onStash && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || loading}
+                      onClick={onStash}
+                    >
+                      Abrir Stash…
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="button"
                     disabled={busy || loading}
-                    onClick={onChanges}
+                    onClick={onBranches}
                   >
-                    Ir a Cambios
+                    Ir a Ramas
                   </button>
-                )}
-                {onStash && (
-                  <button
-                    type="button"
-                    className="button"
-                    disabled={busy || loading}
-                    onClick={onStash}
-                  >
-                    Abrir Stash…
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="button"
-                  disabled={busy || loading}
-                  onClick={onBranches}
-                >
-                  Ir a Ramas
-                </button>
-              </div>
-            </div>
+                </>
+              }
+            >
+              {warningBanner}
+            </DialogBanner>
           )}
           {notice && (
-            <div className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </div>
+            </DialogBanner>
           )}
           {busy && activeActionLabel && (
             <div className="banner notice inline-busy-banner" role="status">
@@ -382,9 +396,9 @@ export default function PullPanel({
               </p>
               <p>{state.url}</p>
               {state.restriction && (
-                <div className="banner warning" role="status">
+                <DialogBanner variant="warning" role="alert">
                   {state.restriction}
-                </div>
+                </DialogBanner>
               )}
               {!state.restriction && hasPendingChanges && (
                 <div

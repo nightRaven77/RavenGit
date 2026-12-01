@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import DialogBanner from "./DialogBanner";
 import type { UndoPlan } from "./types";
 
 export interface UndoDialogProps {
@@ -94,16 +95,12 @@ export default function UndoDialog({
       </section>
 
       {plan.warning && (
-        <div className="trust-warning-box" role="alert">
-          <p>{plan.warning}</p>
-        </div>
+        <DialogBanner variant="warning" role="alert">
+          {plan.warning}
+        </DialogBanner>
       )}
 
-      {error && (
-        <p className="dialog-error" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <DialogBanner variant="error">{error}</DialogBanner>}
 
       <p className="undo-counts">
         Historial local: Deshacer ({undoCount}) · Rehacer ({redoCount})

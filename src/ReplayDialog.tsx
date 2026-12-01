@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import DiffViewer from "./DiffViewer";
+import DialogBanner from "./DialogBanner";
 import { emitOperation, nextOperationId } from "./operations";
 type Kind = "cherryPick" | "revert";
 export type ReplayTarget = { kind: Kind; commit: string };
@@ -249,14 +250,22 @@ export default function ReplayDialog({
         Actualizar operación
       </button>
       {error && (
-        <p className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {notice && (
-        <p className="banner" role="status">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </p>
+        </DialogBanner>
       )}
       {loading && <p role="status">Leyendo estado local…</p>}
       {options && !options.trusted && (
@@ -379,7 +388,11 @@ export default function ReplayDialog({
           <p>
             Destino: <strong>{options.branch ?? "HEAD separado"}</strong>
           </p>
-          {options.restriction && <p role="status">{options.restriction}</p>}
+          {options.restriction && (
+            <DialogBanner variant="warning" role="alert">
+              {options.restriction}
+            </DialogBanner>
+          )}
           <label>
             Operación{" "}
             <select
@@ -408,6 +421,13 @@ export default function ReplayDialog({
               }}
             />
           </label>
+          {commit.trim().length > 0 &&
+            !/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/.test(commit.trim()) && (
+              <DialogBanner variant="warning" role="alert">
+                Introduce un hash hexadecimal completo de 40 o 64 caracteres
+                (sin abreviar ni rangos).
+              </DialogBanner>
+            )}
           <p>
             Un commit por operación, sin rangos ni commits de merge. Requiere
             árbol limpio y archivos ignorados apartados. La revisión no predice
@@ -415,7 +435,11 @@ export default function ReplayDialog({
           </p>
           <button
             className="button"
-            disabled={!allowed || !!options.restriction || !commit.trim()}
+            disabled={
+              !allowed ||
+              !!options.restriction ||
+              !/^[0-9a-fA-F]{40}$|^[0-9a-fA-F]{64}$/.test(commit.trim())
+            }
             onClick={() => void run("review")}
           >
             Revisar {label}

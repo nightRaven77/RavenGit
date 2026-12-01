@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { LockClosedIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import type {
   BranchesState,
   ForgeInfo,
@@ -252,14 +253,22 @@ export default function PullRequestsDialog({
       </div>
 
       {error && (
-        <div className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </div>
+        </DialogBanner>
       )}
       {notice && (
-        <div className="banner notice" role="status">
+        <DialogBanner
+          variant="notice"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </div>
+        </DialogBanner>
       )}
 
       {loadingInfo ? (

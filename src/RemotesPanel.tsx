@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import SshAccounts from "./SshAccountsPanel";
 import { withSshHost } from "./sshAccounts";
 import type { RemoteInfo, RemotesState, RemoteOperationResult } from "./types";
@@ -244,14 +245,22 @@ export default function RemotesPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <p className="banner" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </p>
+            </DialogBanner>
           )}
           {notice && (
-            <p className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </p>
+            </DialogBanner>
           )}
           {loading && <p role="status">Leyendo configuración local…</p>}
           {state && !state.trusted && (
@@ -360,10 +369,10 @@ export default function RemotesPanel({
                 la configuración local; no contacta con el servidor.
               </p>
               {stale && (
-                <p role="alert">
+                <DialogBanner variant="error">
                   La configuración cambió. Cierra y vuelve a abrir el formulario
                   para revisar los valores actuales.
-                </p>
+                </DialogBanner>
               )}
               <div className="remote-actions">
                 <button className="button primary" disabled={!allowed || stale}>
@@ -418,7 +427,9 @@ export default function RemotesPanel({
                 {remote.upstreamBranches.join(", ") || "ninguna"}.
               </p>
               {remote.restriction && (
-                <p className="banner">{remote.restriction}</p>
+                <DialogBanner variant="warning" role="alert">
+                  {remote.restriction}
+                </DialogBanner>
               )}
               <SshAccounts
                 key={repoId}

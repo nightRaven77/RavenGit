@@ -233,3 +233,31 @@ it("advierte de inmediato al abrir si HEAD ya está publicado en referencias rem
   ).toContain("origin/main");
   expect(screen.queryByRole("button", { name: "Confirmar amend" })).toBeNull();
 });
+
+it("deshabilita edición y revisión cuando falla la carga inicial y permite recargar", async () => {
+  api.mockRejectedValueOnce({
+    message: "Crea el primer commit antes de usar amend.",
+  });
+  mount();
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("Crea el primer commit");
+  expect(
+    (
+      screen.getByLabelText(
+        "Mensaje del commit reemplazado",
+      ) as HTMLTextAreaElement
+    ).disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByRole("button", { name: "Revisar amend" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Recargar último commit",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+});

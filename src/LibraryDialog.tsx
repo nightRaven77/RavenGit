@@ -7,6 +7,7 @@ import type {
   CollectionEdit,
 } from "./library";
 import CollectionManager from "./CollectionManager";
+import DialogBanner from "./DialogBanner";
 import { AutoHideBanner } from "./OperationNotice";
 import { loadCachedAppearance, notificationDurationMs } from "./themes";
 const message = (error: unknown) =>
@@ -225,25 +226,33 @@ export default function LibraryDialog({
         </button>
       </header>
       {error && (
-        <div className="banner error">
-          <p role="alert">{error}</p>
-          {!library && (
-            <button
-              className="button"
-              disabled={busy}
-              onClick={() =>
-                void act(async () => {
-                  restoreFocus();
-                  setLibrary(
-                    await invoke<RepositoryLibrary>("read_repository_library"),
-                  );
-                })
-              }
-            >
-              Reintentar lectura
-            </button>
-          )}
-        </div>
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+          actions={
+            !library ? (
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    restoreFocus();
+                    setLibrary(
+                      await invoke<RepositoryLibrary>(
+                        "read_repository_library",
+                      ),
+                    );
+                  })
+                }
+              >
+                Reintentar lectura
+              </button>
+            ) : undefined
+          }
+        >
+          {error}
+        </DialogBanner>
       )}
       {notice && (
         <AutoHideBanner

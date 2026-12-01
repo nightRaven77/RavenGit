@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
+import DialogBanner from "./DialogBanner";
 import type {
   LfsActionOutcome,
   LfsLock,
@@ -253,38 +254,56 @@ export default function LfsSubmodulesDialog({
       </div>
 
       {!trusted && (
-        <div className="trust-warning-box" role="alert">
-          <p>
-            Este repositorio está en modo de solo lectura. Autorízalo antes de
-            descargar objetos LFS, gestionar bloqueos o actualizar submódulos.
-          </p>
-          {onAuthorize && (
-            <button
-              type="button"
-              className="primary-button"
-              onClick={onAuthorize}
-            >
-              Autorizar este repositorio…
-            </button>
-          )}
-        </div>
+        <DialogBanner
+          variant="warning"
+          role="alert"
+          actions={
+            onAuthorize ? (
+              <button
+                type="button"
+                className="button primary"
+                onClick={onAuthorize}
+              >
+                Autorizar este repositorio…
+              </button>
+            ) : undefined
+          }
+        >
+          Este repositorio está en modo de solo lectura. Autorízalo antes de
+          descargar objetos LFS, gestionar bloqueos o actualizar submódulos.
+        </DialogBanner>
       )}
 
       {error && (
-        <p className="dialog-error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {notice && (
-        <p className="dialog-notice" role="status">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </p>
+        </DialogBanner>
       )}
 
       {loading ? (
         <p className="muted-empty">Consultando estado local…</p>
       ) : tab === "lfs" ? (
         <div className="lfs-panel" role="tabpanel">
+          {lfs && !lfs.installed && (
+            <DialogBanner variant="warning" role="alert">
+              Git LFS no está instalado o no aparece en PATH. Instala{" "}
+              <code>git-lfs</code> para habilitar descargas, bloqueos y limpieza
+              de caché.
+            </DialogBanner>
+          )}
           <div className="snapshots-stats">
             <span>
               Binario LFS:{" "}

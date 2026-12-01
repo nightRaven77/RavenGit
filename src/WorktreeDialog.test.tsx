@@ -340,3 +340,48 @@ it("mantiene modo de solo lectura cuando el repositorio no está autorizado", as
   expect(onAuthorize).toHaveBeenCalled();
   expect(onClose).toHaveBeenCalled();
 });
+
+it("muestra alerta y deshabilita crear y limpiar worktrees cuando hay restricción previa", async () => {
+  api.mockResolvedValueOnce(
+    baseState({
+      restriction:
+        "Crea al menos un commit antes de crear worktrees adicionales.",
+    }),
+  );
+
+  render(
+    <WorktreeDialog
+      repoId="repo-1"
+      repoPath="/repos/alpha"
+      repoName="alpha"
+      openTabPaths={["/repos/alpha"]}
+      onClose={vi.fn()}
+      onLock={vi.fn()}
+      onUpdated={vi.fn().mockResolvedValue(undefined)}
+      onOpenInTab={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+
+  const alert = await screen.findByRole("alert");
+  expect(alert.className).toContain("banner warning");
+  expect(alert.textContent).toContain("Crea al menos un commit");
+
+  await userEvent.type(
+    screen.getByLabelText("Nombre de la nueva rama"),
+    "feat/nueva",
+  );
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Crear worktree",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Limpiar obsoletos (Prune)",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});

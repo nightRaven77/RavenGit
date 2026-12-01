@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type {
   MutationResult,
   WorktreeBatchOutcome,
@@ -291,15 +292,23 @@ export default function RestoreDialog({
         )}
 
         {error && (
-          <div className="banner error" role="alert">
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
             {error}
-          </div>
+          </DialogBanner>
         )}
 
         {notice && (
-          <div className="banner success" role="status">
+          <DialogBanner
+            variant="success"
+            onDismiss={() => setNotice("")}
+            dismissLabel="Cerrar aviso"
+          >
             {notice}
-          </div>
+          </DialogBanner>
         )}
 
         {isBatch && batchPlan && (

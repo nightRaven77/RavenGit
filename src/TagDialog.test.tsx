@@ -160,3 +160,21 @@ it("un refresco fallido tras éxito no permite repetir la creación", async () =
   await screen.findByText(/no repitas la creación/);
   expect(screen.queryByRole("button", { name: "Revisar etiqueta" })).toBeNull();
 });
+
+it("valida el nombre de etiqueta antes de enviar al backend", async () => {
+  mount();
+  await userEvent.type(
+    screen.getByLabelText("Nombre de etiqueta"),
+    "v1.0 con espacio",
+  );
+  const warning = await screen.findByRole("alert");
+  expect(warning.className).toContain("banner warning");
+  expect(
+    (
+      screen.getByRole("button", {
+        name: "Revisar etiqueta",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+  expect(api).not.toHaveBeenCalled();
+});

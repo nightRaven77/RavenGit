@@ -51,10 +51,16 @@ pub struct Recovery {
     pub can_finish: bool,
 }
 #[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Options {
     pub trusted: bool,
     pub entries: Vec<Entry>,
     pub recovery: Option<Recovery>,
+    pub restriction: Option<String>,
+    pub has_head: bool,
+    pub branch: Option<String>,
+    pub tracked_changes: usize,
+    pub untracked_changes: usize,
 }
 fn encode(value: &(impl Serialize + ?Sized)) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| error("No se pudo serializar la revisión de stash."))
@@ -177,6 +183,11 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<Options> {
             trusted: false,
             entries: vec![],
             recovery: None,
+            restriction: None,
+            has_head: false,
+            branch: None,
+            tracked_changes: 0,
+            untracked_changes: 0,
         });
     }
     // Do not inspect a record through an external .git file or symlink.
@@ -193,10 +204,28 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<Options> {
     } else {
         None
     };
+    let (has_head, branch, tracked_changes, untracked_changes) = match changes::read(repo, true) {
+        Ok(state) => {
+            let untracked = state.entries.iter().filter(|e| e.untracked).count();
+            let tracked = state.entries.len().saturating_sub(untracked);
+            (state.head.is_some(), state.branch, tracked, untracked)
+        }
+        Err(_) => (false, None, 0, 0),
+    };
+    let restriction = if recovery.is_some() {
+        None
+    } else {
+        supported(repo, false).err().map(|e| e.message)
+    };
     Ok(Options {
         trusted: true,
         entries,
         recovery,
+        restriction,
+        has_head,
+        branch,
+        tracked_changes,
+        untracked_changes,
     })
 }
 pub fn preview(repo: &Repository, action: Action, trusted: bool) -> Result<Plan> {
@@ -1010,5 +1039,44 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn read_reports_upfront_restriction_on_unborn_repo_and_change_counts() {
+        let path = std::env::temp_dir().join(format!(
+            "ravengit-stash-unborn-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        let repo = Repository {
+            id: "stash-unborn".into(),
+            path: path.clone(),
+        };
+        git::text(&repo.path, &["init", "-b", "main"]).unwrap();
+        git::text(&repo.path, &["config", "user.name", "Fixture"]).unwrap();
+        git::text(
+            &repo.path,
+            &["config", "user.email", "fixture@example.invalid"],
+        )
+        .unwrap();
+        git::text(&repo.path, &["config", "commit.gpgsign", "false"]).unwrap();
+        fs::write(repo.path.join("draft.txt"), "sin commit previo\n").unwrap();
+
+        let unborn = read(&repo, true).unwrap();
+        assert!(!unborn.has_head);
+        assert!(unborn.restriction.is_some());
+
+        git::text(&repo.path, &["add", "draft.txt"]).unwrap();
+        git::text(&repo.path, &["commit", "-m", "Inicial"]).unwrap();
+        fs::write(repo.path.join("draft.txt"), "modificado\n").unwrap();
+        fs::write(repo.path.join("nuevo.txt"), "untracked\n").unwrap();
+
+        let ready = read(&repo, true).unwrap();
+        assert!(ready.has_head);
+        assert_eq!(ready.branch.as_deref(), Some("main"));
+        assert!(ready.restriction.is_none());
+        assert_eq!(ready.tracked_changes, 1);
+        assert_eq!(ready.untracked_changes, 1);
     }
 }

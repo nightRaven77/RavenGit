@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { BranchOutcome, RebasePreview, RebaseStep } from "./types";
 import { emitOperation, nextOperationId } from "./operations";
 
@@ -16,7 +17,7 @@ export default function InteractiveRebaseDialog({
   onLock: (locked: boolean) => void;
   onUpdated: () => Promise<boolean>;
 }) {
-  const errorElement = useRef<HTMLParagraphElement>(null);
+  const errorElement = useRef<HTMLDivElement>(null);
   const dialog = useRef<HTMLDialogElement>(null),
     flight = useRef(false);
   const [steps, setSteps] = useState<RebaseStep[]>(
@@ -175,16 +176,25 @@ export default function InteractiveRebaseDialog({
         continúan o abortan desde Ramas.
       </p>
       {error && (
-        <p
-          ref={errorElement}
+        <DialogBanner
+          variant="error"
+          bannerRef={errorElement}
           tabIndex={-1}
-          role="alert"
-          className="banner error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
         >
           {error}
-        </p>
+        </DialogBanner>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
+          {notice}
+        </DialogBanner>
+      )}
       {!notice && (
         <>
           <ol className="interactive-rebase-steps" aria-label="Plan de commits">

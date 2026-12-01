@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ReloadIcon } from "@radix-ui/react-icons";
+import DialogBanner from "./DialogBanner";
 import MergeRecovery from "./MergeRecovery";
 import RebaseRecovery from "./RebaseRecovery";
 import InteractiveRebaseDialog from "./InteractiveRebaseDialog";
@@ -432,14 +433,22 @@ export default function BranchesPanel({
         </div>
         <div className="remote-body">
           {error && (
-            <div className="banner error" role="alert">
+            <DialogBanner
+              variant="error"
+              onDismiss={() => setError("")}
+              dismissLabel="Cerrar error"
+            >
               {error}
-            </div>
+            </DialogBanner>
           )}
           {notice && (
-            <div className="banner" role="status">
+            <DialogBanner
+              variant="success"
+              onDismiss={() => setNotice("")}
+              dismissLabel="Cerrar aviso"
+            >
               {notice}
-            </div>
+            </DialogBanner>
           )}
           {loading && <p role="status">Leyendo ramas y cambios locales…</p>}
           {busy && (
@@ -484,9 +493,9 @@ export default function BranchesPanel({
                 Rama activa: <strong>{state.current ?? "HEAD separado"}</strong>
               </p>
               {state.restriction && (
-                <div className="banner warning" role="status">
+                <DialogBanner variant="warning" role="alert">
                   {state.restriction}
-                </div>
+                </DialogBanner>
               )}
               <p>
                 Usa Cambiar junto a la rama con la que quieras trabajar. Se
@@ -625,10 +634,10 @@ export default function BranchesPanel({
                   </p>
                 )}
                 {rebasePreview.containsMerges && (
-                  <p className="banner warning">
+                  <DialogBanner variant="warning" role="alert">
                     El rango contiene merges. Su tratamiento requiere un flujo
                     específico todavía pendiente.
-                  </p>
+                  </DialogBanner>
                 )}
                 <button
                   className="button"

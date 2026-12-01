@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import DialogBanner from "./DialogBanner";
 import { emitActivity, nextOperationId } from "./operations";
 import type {
   AddWorktreeRequest,
@@ -323,6 +324,7 @@ export default function WorktreeDialog({
   const createDisabled =
     busy ||
     !state?.trusted ||
+    !!state?.restriction ||
     !targetPath.trim() ||
     (mode === "newBranch" && !newBranch.trim()) ||
     (mode === "existingBranch" && !existingBranch);
@@ -357,41 +359,52 @@ export default function WorktreeDialog({
 
       <div className="worktree-dialog-body">
         {state && !state.trusted && (
-          <div className="banner notice" role="status">
-            <span>
-              Este repositorio está en modo de solo lectura. Autorízalo para
-              crear, bloquear o eliminar worktrees.
-            </span>
-            {onAuthorize && (
-              <button
-                type="button"
-                className="button"
-                onClick={() => {
-                  onAuthorize();
-                  onClose();
-                }}
-              >
-                Autorizar repositorio…
-              </button>
-            )}
-          </div>
+          <DialogBanner
+            variant="warning"
+            role="alert"
+            actions={
+              onAuthorize ? (
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    onAuthorize();
+                    onClose();
+                  }}
+                >
+                  Autorizar repositorio…
+                </button>
+              ) : undefined
+            }
+          >
+            Este repositorio está en modo de solo lectura. Autorízalo para
+            crear, bloquear o eliminar worktrees.
+          </DialogBanner>
         )}
 
         {state?.restriction && (
-          <div className="banner notice" role="status">
-            <span>{state.restriction}</span>
-          </div>
+          <DialogBanner variant="warning" role="alert">
+            {state.restriction}
+          </DialogBanner>
         )}
 
         {error && (
-          <div className="banner error" role="alert">
-            <span>{error}</span>
-          </div>
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
+            {error}
+          </DialogBanner>
         )}
         {notice && (
-          <div className="banner notice" role="status">
-            <span>{notice}</span>
-          </div>
+          <DialogBanner
+            variant="success"
+            onDismiss={() => setNotice("")}
+            dismissLabel="Cerrar aviso"
+          >
+            {notice}
+          </DialogBanner>
         )}
 
         <section
@@ -405,7 +418,7 @@ export default function WorktreeDialog({
                 type="button"
                 className={`button ${hasPrunable ? "accent-outline" : ""}`}
                 onClick={() => void handlePrune()}
-                disabled={busy || !state?.trusted}
+                disabled={busy || !state?.trusted || !!state?.restriction}
               >
                 Limpiar obsoletos (Prune)
               </button>

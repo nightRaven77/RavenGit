@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type {
   GitignoreOutcome,
   GitignorePreview,
@@ -294,9 +295,13 @@ export default function GitignoreDialog({
         </label>
 
         {error && (
-          <div className="banner error" role="alert">
+          <DialogBanner
+            variant="error"
+            onDismiss={() => setError("")}
+            dismissLabel="Cerrar error"
+          >
             {error}
-          </div>
+          </DialogBanner>
         )}
 
         {loading && <p role="status">Comprobando regla…</p>}
@@ -304,14 +309,14 @@ export default function GitignoreDialog({
         {preview && !loading && (
           <>
             {preview.alreadyPresent && (
-              <div className="banner warning" role="status">
+              <DialogBanner variant="warning">
                 El patrón <code>{preview.pattern}</code> ya existe en{" "}
                 <code>{preview.targetPath}</code>.
-              </div>
+              </DialogBanner>
             )}
 
             {preview.tracked && !isDir && (
-              <div className="banner warning" role="status">
+              <DialogBanner variant="warning">
                 <div>
                   <strong>Archivo actualmente rastreado por Git.</strong>
                   <p>
@@ -345,7 +350,7 @@ export default function GitignoreDialog({
                     </button>
                   )}
                 </div>
-              </div>
+              </DialogBanner>
             )}
 
             <div className="gitignore-preview-box">

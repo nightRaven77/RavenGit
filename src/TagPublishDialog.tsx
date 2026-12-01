@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import type { RemotesState } from "./types";
 import { emitOperation, nextOperationId } from "./operations";
 type Options = { state: RemotesState; tags: { name: string; hash: string }[] };
@@ -229,19 +230,27 @@ export default function TagPublishDialog({
         etiquetas y no crea una release de GitHub.
       </p>
       {error && (
-        <p className="banner error" role="alert">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {notice && (
-        <p className="banner" role="status">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </p>
+        </DialogBanner>
       )}
       {warning && (
-        <p className="banner warning" role="status">
+        <DialogBanner variant="warning" role="alert">
           {warning}
-        </p>
+        </DialogBanner>
       )}
       {!done && (
         <>
@@ -356,11 +365,11 @@ export default function TagPublishDialog({
               )}
               {plan.canPush && (
                 <>
-                  <p className="banner warning">
+                  <DialogBanner variant="warning">
                     Se transferirán los objetos y commits necesarios para esta
                     etiqueta, aunque no estén publicados en una rama. No hay
                     sobrescritura, publicación masiva ni envío de ramas.
-                  </p>
+                  </DialogBanner>
                   <label>
                     <input
                       type="checkbox"

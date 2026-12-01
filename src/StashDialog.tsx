@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import DiffViewer from "./DiffViewer";
+import DialogBanner from "./DialogBanner";
 import { emitOperation, nextOperationId } from "./operations";
 type Action =
   | { kind: "save"; message: string; untracked: boolean }
@@ -25,6 +26,11 @@ type Options = {
   trusted: boolean;
   entries: { hash: string; label: string; subject: string }[];
   recovery: Recovery | null;
+  restriction?: string | null;
+  hasHead?: boolean;
+  branch?: string | null;
+  trackedChanges?: number;
+  untrackedChanges?: number;
 };
 const messageOf = (error: unknown) =>
   typeof error === "object" && error && "message" in error
@@ -35,11 +41,15 @@ export default function StashDialog({
   onClose,
   onLock,
   onUpdated,
+  onGoChanges,
+  onGoBranches,
 }: {
   repoId: string;
   onClose: () => void;
   onLock: (busy: boolean) => void;
   onUpdated: () => Promise<boolean>;
+  onGoChanges?: () => void;
+  onGoBranches?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null),
     flight = useRef(false),
@@ -218,7 +228,35 @@ export default function StashDialog({
     }
   }
   const recovery = options?.recovery,
+    restriction = options?.restriction ?? null,
+    hasChangeCounts =
+      options?.trackedChanges !== undefined ||
+      options?.untrackedChanges !== undefined,
+    trackedCount = options?.trackedChanges ?? 0,
+    untrackedCount = options?.untrackedChanges ?? 0,
+    totalPendingChanges = trackedCount + untrackedCount,
+    noChangesAvailable =
+      mode === "save" && hasChangeCounts && totalPendingChanges === 0,
+    onlyUntrackedUnchecked =
+      mode === "save" &&
+      hasChangeCounts &&
+      trackedCount === 0 &&
+      untrackedCount > 0 &&
+      !untracked,
     disabled = busy || loading;
+  const reviewBlockedReason = restriction
+    ? restriction
+    : noChangesAvailable
+      ? "No hay cambios pendientes en el árbol de trabajo para guardar en Stash."
+      : onlyUntrackedUnchecked
+        ? `Solo hay archivos sin seguimiento (${untrackedCount}). Activa «Incluir archivos sin seguimiento» para poder guardarlos en Stash.`
+        : null;
+  const canReview =
+    !disabled &&
+    !restriction &&
+    (mode === "save"
+      ? !noChangesAvailable && !onlyUntrackedUnchecked && !!description.trim()
+      : !!hash);
   return (
     <dialog
       ref={dialog}
@@ -250,11 +288,23 @@ export default function StashDialog({
       </header>
       <p>Guarda cambios temporalmente y restáuralos cuando los necesites.</p>
       {error && (
-        <p role="alert" className="error">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
+          {notice}
+        </DialogBanner>
+      )}
       {loading && <p role="status">Leyendo stashes…</p>}
       {!loading && !options && (
         <button
@@ -266,16 +316,21 @@ export default function StashDialog({
         </button>
       )}
       {options && !options.trusted && (
-        <>
-          <p>Autoriza este repositorio para consultar sus cambios y stashes.</p>
-          <button
-            className="button primary"
-            disabled={busy}
-            onClick={() => void run("authorize")}
-          >
-            Autorizar repositorio
-          </button>
-        </>
+        <DialogBanner
+          variant="warning"
+          role="alert"
+          actions={
+            <button
+              className="button primary"
+              disabled={busy}
+              onClick={() => void run("authorize")}
+            >
+              Autorizar repositorio
+            </button>
+          }
+        >
+          Autoriza este repositorio para consultar sus cambios y stashes.
+        </DialogBanner>
       )}
       {options?.trusted &&
         (recovery ? (
@@ -301,10 +356,10 @@ export default function StashDialog({
               </ul>
             )}
             {!recovery.canFinish && (
-              <p>
+              <DialogBanner variant="warning" role="alert">
                 Faltan conflictos por resolver o HEAD y la rama ya no coinciden
                 con el inicio. Conserva los archivos y revisa Git.
-              </p>
+              </DialogBanner>
             )}
             <label>
               <input
@@ -363,6 +418,42 @@ export default function StashDialog({
                 Restaurar stash ({options.entries.length})
               </button>
             </div>
+            {reviewBlockedReason && (
+              <DialogBanner
+                variant={
+                  restriction || onlyUntrackedUnchecked ? "warning" : "notice"
+                }
+                role={restriction ? "alert" : "status"}
+                actions={
+                  restriction && (onGoChanges || onGoBranches) ? (
+                    <>
+                      {onGoChanges && (
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={disabled}
+                          onClick={onGoChanges}
+                        >
+                          Ir a Cambios
+                        </button>
+                      )}
+                      {onGoBranches && (
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={disabled}
+                          onClick={onGoBranches}
+                        >
+                          Ir a Ramas
+                        </button>
+                      )}
+                    </>
+                  ) : undefined
+                }
+              >
+                {reviewBlockedReason}
+              </DialogBanner>
+            )}
             {mode === "save" ? (
               <>
                 <label>
@@ -448,9 +539,7 @@ export default function StashDialog({
               </button>
               <button
                 className="button"
-                disabled={
-                  disabled || (mode === "save" ? !description.trim() : !hash)
-                }
+                disabled={!canReview}
                 onClick={() => void run("review")}
               >
                 Revisar {mode === "save" ? "guardado" : "restauración"}

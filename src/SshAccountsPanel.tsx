@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import DialogBanner from "./DialogBanner";
 import {
   sshHost,
   type SshAccounts as Accounts,
@@ -228,14 +229,22 @@ export default function SshAccountsPanel({
         claves, agente ni known_hosts.
       </p>
       {error && (
-        <p role="alert" className="banner error">
+        <DialogBanner
+          variant="error"
+          onDismiss={() => setError("")}
+          dismissLabel="Cerrar error"
+        >
           {error}
-        </p>
+        </DialogBanner>
       )}
       {notice && (
-        <p role="status" className="banner notice">
+        <DialogBanner
+          variant="success"
+          onDismiss={() => setNotice("")}
+          dismissLabel="Cerrar aviso"
+        >
           {notice}
-        </p>
+        </DialogBanner>
       )}
       <button
         type="button"

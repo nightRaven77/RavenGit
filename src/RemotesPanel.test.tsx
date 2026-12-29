@@ -250,3 +250,45 @@ it("muestra nota tranquilizadora con cambios pendientes y enlace directo a Pull"
   );
   expect(onPull).toHaveBeenCalledOnce();
 });
+
+it("muestra aviso de rama base cuando Fetch avanza main y ofrece abrir Sincronizar rama base", async () => {
+  const onOpenSyncBase = vi.fn();
+  api.mockImplementation(async (command) => {
+    if (command === "read_remotes") return structuredClone(base);
+    if (command === "contact_remote") {
+      return {
+        state: structuredClone(base),
+        message:
+          "Fetch completado: referencias actualizadas y ramas locales inactivas avanzadas por fast-forward (main).",
+        completedAt: 1792500100,
+        warning: null,
+        updatedBranches: ["main"],
+        baseSyncHint: {
+          remote: "upstream",
+          baseBranch: "main",
+          currentBranch: "dev",
+          incoming: 2,
+          baseUpdated: true,
+        },
+      };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  render(
+    <RemotesPanel
+      active
+      repoId="repo"
+      onLock={vi.fn()}
+      onUpdated={vi.fn(async () => true)}
+      onOpenSyncBase={onOpenSyncBase}
+    />,
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Fetch…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Confirmar" }));
+  await screen.findByText(/main tiene 2 commits nuevos sin integrar en dev/);
+  await screen.findByText(/Tu rama local main ya avanzó por fast-forward/);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Sincronizar dev con main…" }),
+  );
+  expect(onOpenSyncBase).toHaveBeenCalledOnce();
+});

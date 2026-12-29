@@ -3,6 +3,7 @@ use crate::{
     git::{self, GitError},
     pull, push, remotes, ssh,
     state::{AppState, library_directory, selected, session, set_repository_trust, trusted},
+    sync_base, undo,
 };
 use tauri::State;
 
@@ -395,6 +396,173 @@ pub(crate) async fn integrate_pull_with_stash(
         GitError::new(
             "WORKER",
             "La integración con Stash se interrumpió. Revisa Cambios y Stash antes de repetir.",
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn integrate_pull_base(
+    id: String,
+    preview_token: String,
+    state: State<'_, AppState>,
+) -> git::Result<crate::merge::Outcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let plan = s
+            .pull_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo leer la revisión de Pull."))?
+            .take()
+            .ok_or_else(|| {
+                GitError::new(
+                    "PULL_REVIEW",
+                    "No hay revisión activa. Confirma Fetch y vuelve a revisar Pull.",
+                )
+            })?;
+        if plan.view.token != preview_token {
+            return Err(GitError::new(
+                "PULL_REVIEW",
+                "La revisión ya no está activa. Vuelve a revisar Pull.",
+            ));
+        }
+        *s.push_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo invalidar la revisión de push."))? =
+            None;
+        let label = match plan.view.base_sync.as_ref() {
+            Some(base) => format!(
+                "Integrar {} → {}",
+                base.base_branch, plan.view.merge.destination
+            ),
+            None => format!("Integrar rama base → {}", plan.view.merge.destination),
+        };
+        let before = undo::capture_ref_state(&s.repo);
+        let outcome = pull::integrate_base(&s.repo, plan, allowed)?;
+        let after = undo::capture_ref_state(&s.repo);
+        if before.head != after.head && crate::merge::read(&s.repo, true)?.is_none() {
+            let _ = undo::record(&s.repo, "pull-base", &label, before, after);
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "WORKER",
+            "La integración de la rama base se interrumpió. Revisa Ramas antes de repetir.",
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn read_sync_base_options(
+    id: String,
+    state: State<'_, AppState>,
+) -> git::Result<sync_base::Options> {
+    let repo = selected(&state, &id)?;
+    let allowed = trusted(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || sync_base::options(&repo, allowed))
+        .await
+        .map_err(|_| {
+            GitError::new(
+                "WORKER",
+                "No se pudo leer la configuración de sincronización de rama base.",
+            )
+        })?
+}
+
+#[tauri::command]
+pub(crate) async fn preview_sync_base(
+    id: String,
+    token: String,
+    remote: String,
+    base_branch: String,
+    state: State<'_, AppState>,
+) -> git::Result<sync_base::Preview> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let mut slot = s.sync_base_plan.lock().map_err(|_| {
+            GitError::new("STATE", "No se pudo invalidar la revisión de rama base.")
+        })?;
+        *slot = None;
+        *s.push_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo invalidar la revisión de push."))? =
+            None;
+        let plan = sync_base::preview(&s.repo, &token, &remote, &base_branch, allowed)?;
+        let view = plan.view.clone();
+        *slot = Some(plan);
+        Ok(view)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "WORKER",
+            "La consulta de rama base se interrumpió. Vuelve a revisar antes de confirmar.",
+        )
+    })?
+}
+
+#[tauri::command]
+pub(crate) async fn confirm_sync_base(
+    id: String,
+    preview_token: String,
+    state: State<'_, AppState>,
+) -> git::Result<sync_base::Outcome> {
+    let s = session(&state, &id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = s
+            .writes
+            .try_lock()
+            .map_err(|_| GitError::new("BUSY", "Hay una operación Git en curso."))?;
+        let allowed = s.is_trusted()?;
+        let plan = s
+            .sync_base_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo leer la revisión de rama base."))?
+            .take()
+            .ok_or_else(|| {
+                GitError::new(
+                    "SYNC_BASE_REVIEW",
+                    "No hay revisión activa. Consulta y revisa la rama base primero.",
+                )
+            })?;
+        if plan.view.token != preview_token {
+            return Err(GitError::new(
+                "SYNC_BASE_REVIEW",
+                "La revisión ya no está activa. Consulta de nuevo antes de confirmar.",
+            ));
+        }
+        *s.push_plan
+            .lock()
+            .map_err(|_| GitError::new("STATE", "No se pudo invalidar la revisión de push."))? =
+            None;
+        let label = format!(
+            "Sincronizar {} → {}",
+            plan.view.base_branch, plan.view.current_branch
+        );
+        let before = undo::capture_ref_state(&s.repo);
+        let outcome = sync_base::confirm(&s.repo, plan, allowed)?;
+        let after = undo::capture_ref_state(&s.repo);
+        if before.head != after.head && !outcome.merge_pending {
+            let _ = undo::record(&s.repo, "sync-base", &label, before, after);
+        }
+        Ok(outcome)
+    })
+    .await
+    .map_err(|_| {
+        GitError::new(
+            "WORKER",
+            "La sincronización de rama base se interrumpió. Revisa Ramas antes de repetir.",
         )
     })?
 }

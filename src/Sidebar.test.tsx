@@ -170,3 +170,110 @@ it("filtra ramas, tags y worktrees en la barra lateral y permite limpiar", async
     screen.getByRole("menuitem", { name: "Clonar repositorio…" }),
   ).toBeTruthy();
 });
+
+it("permite cambiar de rama desde la barra lateral e ir a Gestionar ramas", async () => {
+  const onSelectView = vi.fn();
+  const onManageBranches = vi.fn();
+  const onSwitchBranch = vi.fn();
+
+  const { rerender } = render(
+    <Sidebar
+      repo={repo}
+      tabs={[{ snapshot: repo }]}
+      view="history"
+      lastSyncView="remotes"
+      syncing={false}
+      commitsCount={12}
+      wip={null}
+      branches={branches}
+      remotes={remotes}
+      tags={tags}
+      worktrees={worktrees}
+      busy={false}
+      loadingMore={false}
+      writing={false}
+      undoBusy={false}
+      undoState={null}
+      onOpenLibrary={vi.fn()}
+      onCreateRepo={vi.fn()}
+      onSelectView={onSelectView}
+      onGoSync={vi.fn()}
+      onOpenRestore={vi.fn()}
+      onOpenTagTarget={vi.fn()}
+      onOpenTagPublication={vi.fn()}
+      onOpenReplay={vi.fn()}
+      onOpenWorktrees={vi.fn()}
+      onOpenSnapshots={vi.fn()}
+      onOpenLfsSubmodules={vi.fn()}
+      onOpenUndo={vi.fn()}
+      onJumpToHash={vi.fn()}
+      onOpenRefContextMenu={vi.fn()}
+      onOpenRepositoryPath={vi.fn()}
+      onOpenWorktreeContextMenu={vi.fn()}
+      onSwitchBranch={onSwitchBranch}
+      onManageBranches={onManageBranches}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Gestionar ramas…" }),
+  );
+  expect(onManageBranches).toHaveBeenCalledTimes(1);
+
+  expect(screen.queryByRole("button", { name: "Cambiar a main" })).toBeNull();
+  await userEvent.dblClick(screen.getByRole("button", { name: /^main/ }));
+  expect(onSwitchBranch).not.toHaveBeenCalled();
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cambiar a feature/grafo-visual" }),
+  );
+  expect(onSwitchBranch).toHaveBeenCalledWith("feature/grafo-visual");
+
+  await userEvent.dblClick(
+    screen.getByRole("button", { name: /^fix\/acentos-ñ/ }),
+  );
+  expect(onSwitchBranch).toHaveBeenCalledWith("fix/acentos-ñ");
+
+  rerender(
+    <Sidebar
+      repo={repo}
+      tabs={[{ snapshot: repo }]}
+      view="history"
+      lastSyncView="remotes"
+      syncing={false}
+      commitsCount={12}
+      wip={null}
+      branches={branches}
+      remotes={remotes}
+      tags={tags}
+      worktrees={worktrees}
+      busy={false}
+      loadingMore={false}
+      writing={false}
+      undoBusy={false}
+      undoState={null}
+      simpleMode
+      onOpenLibrary={vi.fn()}
+      onCreateRepo={vi.fn()}
+      onSelectView={onSelectView}
+      onGoSync={vi.fn()}
+      onOpenRestore={vi.fn()}
+      onOpenTagTarget={vi.fn()}
+      onOpenTagPublication={vi.fn()}
+      onOpenReplay={vi.fn()}
+      onOpenWorktrees={vi.fn()}
+      onOpenSnapshots={vi.fn()}
+      onOpenLfsSubmodules={vi.fn()}
+      onOpenUndo={vi.fn()}
+      onJumpToHash={vi.fn()}
+      onOpenRefContextMenu={vi.fn()}
+      onOpenRepositoryPath={vi.fn()}
+      onOpenWorktreeContextMenu={vi.fn()}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Gestionar ramas…" }),
+  );
+  expect(onSelectView).toHaveBeenCalledWith("branches");
+});

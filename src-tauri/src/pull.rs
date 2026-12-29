@@ -19,6 +19,8 @@ pub struct Options {
     branch_token: String,
     #[serde(skip)]
     config_token: Vec<u8>,
+    #[serde(skip)]
+    head: Option<String>,
     pub token: String,
     pub trusted: bool,
     pub branch: Option<String>,
@@ -31,6 +33,7 @@ pub struct Options {
     pub tracked_changes: usize,
     pub untracked_changes: usize,
     pub can_stash_and_pull: bool,
+    pub base_branch: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,6 +50,21 @@ pub struct StashIntegrateOutcome {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BaseSyncPreview {
+    pub remote: String,
+    pub base_branch: String,
+    pub local_base_hash: String,
+    pub remote_base_hash: String,
+    pub base_updated: bool,
+    pub base_relation: &'static str,
+    pub base_incoming: usize,
+    pub base_local: usize,
+    pub merge: merge::Preview,
+    pub can_integrate: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub token: String,
     pub remote: String,
@@ -55,12 +73,20 @@ pub struct Preview {
     pub fetched_at: u64,
     pub merge: merge::Preview,
     pub tags_warning: Option<String>,
+    pub base_sync: Option<BaseSyncPreview>,
+}
+
+struct BasePlan {
+    view: BaseSyncPreview,
+    source_ref: String,
+    source_hash: String,
 }
 
 pub struct Plan {
     pub view: Preview,
     options_token: String,
     tracking_ref: String,
+    base_plan: Option<BasePlan>,
 }
 
 fn error(code: &'static str, message: &str) -> GitError {
@@ -98,6 +124,7 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
         return Ok(Options {
             branch_token: String::new(),
             config_token: vec![],
+            head: None,
             token: String::new(),
             trusted: false,
             branch: None,
@@ -110,6 +137,7 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
             tracked_changes: 0,
             untracked_changes: 0,
             can_stash_and_pull: false,
+            base_branch: None,
         });
     }
     let branches = branches::read(repo, true)?;
@@ -166,9 +194,22 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
         None
     };
     let can_stash_and_pull = restriction.is_none() && pending_changes > 0;
+    let base_branch = if restriction.is_none()
+        && let (Some(remote_name), Some(branch_name)) = (remote.as_deref(), branch.as_deref())
+    {
+        crate::sync_base::pick_base_branch_for_remote(
+            repo,
+            remote_name,
+            branch_name,
+            remote_branch.as_deref(),
+        )?
+    } else {
+        None
+    };
     Ok(Options {
         branch_token: branches.token,
         config_token: config.bytes,
+        head: branches.head,
         token: format!("{:x}", digest.finalize()),
         trusted: true,
         branch,
@@ -181,6 +222,7 @@ pub fn options(repo: &Repository, trusted: bool) -> Result<Options> {
         tracked_changes,
         untracked_changes,
         can_stash_and_pull,
+        base_branch,
     })
 }
 
@@ -283,15 +325,136 @@ pub fn preview_with_options(
     } else {
         None
     };
+    let base_sync_snapshot = if let Some(base_branch) = state.base_branch.as_deref() {
+        let local_base_ref = format!("refs/heads/{base_branch}");
+        let base_tracking_ref = format!("refs/remotes/{remote}/{base_branch}");
+        if remotes::command(repo, &["check-ref-format", &local_base_ref], false)?.success
+            && !remotes::command(repo, &["symbolic-ref", "--quiet", &local_base_ref], false)?
+                .success
+            && !remotes::command(
+                repo,
+                &["symbolic-ref", "--quiet", &base_tracking_ref],
+                false,
+            )?
+            .success
+        {
+            let base_refspec = format!("+{local_base_ref}:{base_tracking_ref}");
+            let base_fetch = remotes::command(
+                repo,
+                &[
+                    "fetch",
+                    "--no-all",
+                    "--atomic",
+                    "--no-tags",
+                    "--no-recurse-submodules",
+                    "--no-prune",
+                    "--no-prune-tags",
+                    "--no-write-fetch-head",
+                    "--no-auto-maintenance",
+                    "--no-write-commit-graph",
+                    "--refmap=",
+                    "--",
+                    remote,
+                    &base_refspec,
+                ],
+                true,
+            )?;
+            if base_fetch.success {
+                let checked_out = crate::sync_base::checked_out_branches(repo)?;
+                let local_base_before = git::text(
+                    &repo.path,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        &format!("{local_base_ref}^{{commit}}"),
+                    ],
+                )?
+                .trim()
+                .to_string();
+                let remote_base_hash = git::text(
+                    &repo.path,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        &format!("{base_tracking_ref}^{{commit}}"),
+                    ],
+                )?
+                .trim()
+                .to_string();
+                let range = format!("{local_base_before}...{remote_base_hash}");
+                let counts = git::text(
+                    &repo.path,
+                    &["rev-list", "--left-right", "--count", &range, "--"],
+                )?;
+                let numbers: Vec<usize> = counts
+                    .split_whitespace()
+                    .filter_map(|s| s.parse::<usize>().ok())
+                    .collect();
+                if let [base_local, base_incoming] = numbers.as_slice() {
+                    let raw_relation = match (*base_incoming, *base_local) {
+                        (0, 0) => "upToDate",
+                        (0, _) => "ahead",
+                        (_, 0) => "fastForward",
+                        (_, _) => "diverged",
+                    };
+                    let (base_updated, local_base_hash, base_relation) = if raw_relation
+                        == "fastForward"
+                        && crate::sync_base::fast_forward_local_branch_safely(
+                            repo,
+                            base_branch,
+                            &base_tracking_ref,
+                            &checked_out,
+                        )? {
+                        (true, remote_base_hash.clone(), "upToDate")
+                    } else {
+                        (false, local_base_before, raw_relation)
+                    };
+                    Some((
+                        base_branch.to_string(),
+                        local_base_ref,
+                        base_tracking_ref,
+                        local_base_hash,
+                        remote_base_hash,
+                        base_updated,
+                        base_relation,
+                        *base_incoming,
+                        *base_local,
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let base_updated = base_sync_snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.5);
     let after = options(repo, true)?;
-    if after.branch_token != state.branch_token
-        || after.config_token != state.config_token
-        || after.branch != state.branch
-        || after.remote != state.remote
-        || after.remote_branch != state.remote_branch
-        || after.url != state.url
-        || after.restriction.is_some()
-    {
+    let stale_after_fetch = if base_updated {
+        after.head != state.head
+            || after.pending_changes != state.pending_changes
+            || after.config_token != state.config_token
+            || after.branch != state.branch
+            || after.remote != state.remote
+            || after.remote_branch != state.remote_branch
+            || after.url != state.url
+            || after.restriction.is_some()
+    } else {
+        after.branch_token != state.branch_token
+            || after.config_token != state.config_token
+            || after.branch != state.branch
+            || after.remote != state.remote
+            || after.remote_branch != state.remote_branch
+            || after.url != state.url
+            || after.restriction.is_some()
+    };
+    if stale_after_fetch {
         return Err(error(
             "STALE",
             "Fetch pudo actualizar referencias, pero cambió el repositorio o su configuración. Revisa de nuevo; no se ha iniciado el merge.",
@@ -305,6 +468,51 @@ pub fn preview_with_options(
     .to_string();
     let local = branches::read(repo, true)?;
     let merge = merge::preview_target_allowing_dirty(repo, &local.token, &reference, &hash, true)?;
+    let base_plan = if let Some((
+        base_branch,
+        local_base_ref,
+        base_tracking_ref,
+        local_base_hash,
+        remote_base_hash,
+        base_updated,
+        base_relation,
+        base_incoming,
+        base_local,
+    )) = base_sync_snapshot
+    {
+        let (source_ref, source_hash) = if base_relation == "fastForward" {
+            (base_tracking_ref, remote_base_hash.clone())
+        } else {
+            (local_base_ref, local_base_hash.clone())
+        };
+        let base_merge = merge::preview_target_allowing_dirty(
+            repo,
+            &local.token,
+            &source_ref,
+            &source_hash,
+            true,
+        )?;
+        let can_integrate =
+            base_relation != "diverged" && !base_merge.shallow && base_merge.relation != "upToDate";
+        Some(BasePlan {
+            view: BaseSyncPreview {
+                remote: remote.into(),
+                base_branch,
+                local_base_hash,
+                remote_base_hash,
+                base_updated,
+                base_relation,
+                base_incoming,
+                base_local,
+                merge: base_merge,
+                can_integrate,
+            },
+            source_ref,
+            source_hash,
+        })
+    } else {
+        None
+    };
     let latest = options(repo, true)?;
     if latest.token != after.token {
         return Err(error(
@@ -319,8 +527,12 @@ pub fn preview_with_options(
     let mut digest = Sha256::new();
     digest.update(after.token.as_bytes());
     digest.update(hash.as_bytes());
+    if let Some(base) = &base_plan {
+        digest.update(base.source_hash.as_bytes());
+    }
     digest.update(NEXT.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     digest.update(fetched_at.to_le_bytes());
+    let base_sync = base_plan.as_ref().map(|plan| plan.view.clone());
     Ok(Plan {
         view: Preview {
             token: format!("{:x}", digest.finalize()),
@@ -330,9 +542,11 @@ pub fn preview_with_options(
             fetched_at,
             merge,
             tags_warning,
+            base_sync,
         },
         options_token: after.token,
         tracking_ref: reference,
+        base_plan,
     })
 }
 
@@ -362,6 +576,49 @@ pub fn integrate(repo: &Repository, plan: Plan, trusted: bool) -> Result<merge::
             source: plan.tracking_ref,
             source_hash: plan.view.merge.source_hash,
             destination_hash: plan.view.merge.destination_hash,
+        },
+        trusted,
+    )
+}
+
+pub fn integrate_base(repo: &Repository, plan: Plan, trusted: bool) -> Result<merge::Outcome> {
+    let state = checked(repo, &plan.options_token, trusted)?;
+    if let Some(reason) = &state.integration_restriction {
+        return Err(GitError::new("PULL_RESTRICTED", reason.clone()));
+    }
+    let Some(base_plan) = plan.base_plan else {
+        return Err(error(
+            "PULL_BASE_UNAVAILABLE",
+            "No hay una sincronización de rama base disponible para integrar en esta revisión.",
+        ));
+    };
+    if !base_plan.view.can_integrate {
+        return Err(error(
+            "PULL_BASE_UNAVAILABLE",
+            "La rama base no puede integrarse desde esta revisión.",
+        ));
+    }
+    let hash = git::text(
+        &repo.path,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", base_plan.source_ref),
+        ],
+    )?;
+    if hash.trim() != base_plan.source_hash {
+        return Err(error(
+            "STALE",
+            "La rama base cambió. Vuelve a revisar Pull.",
+        ));
+    }
+    merge::edit(
+        repo,
+        &base_plan.view.merge.token,
+        merge::Edit::Reviewed {
+            source: base_plan.source_ref,
+            source_hash: base_plan.source_hash,
+            destination_hash: base_plan.view.merge.destination_hash,
         },
         trusted,
     )
@@ -992,5 +1249,91 @@ mod tests {
         assert_eq!(outcome.conflicts, ["archivo ü.txt"]);
         assert!(merge::read(&fixture.repo, true).unwrap().is_some());
         assert!(!git(&fixture.repo.path, &["stash", "list"]).is_empty());
+    }
+
+    #[test]
+    fn pull_on_dev_updates_local_base_fast_forward_and_integrates_base_after_pr_merge() {
+        let fixture = Fixture::new();
+        git(&fixture.repo.path, &["switch", "-c", "dev"]);
+        git(
+            &fixture.repo.path,
+            &["push", "equipo", "HEAD:refs/heads/dev"],
+        );
+        git(
+            &fixture.repo.path,
+            &["config", "branch.dev.remote", "equipo"],
+        );
+        git(
+            &fixture.repo.path,
+            &["config", "branch.dev.merge", "refs/heads/dev"],
+        );
+        git(
+            &fixture.repo.path,
+            &["update-ref", "refs/remotes/equipo/main", &fixture.base],
+        );
+
+        let state = options(&fixture.repo, true).unwrap();
+        assert_eq!(state.base_branch.as_deref(), Some("main"));
+
+        let plan = preview(&fixture.repo, &state.token, true).unwrap();
+        assert_eq!(plan.view.merge.relation, "upToDate");
+        let base_sync = plan.view.base_sync.as_ref().expect("expected base_sync");
+        assert!(base_sync.base_updated);
+        assert_eq!(base_sync.base_branch, "main");
+        assert_eq!(base_sync.local_base_hash, fixture.incoming);
+        assert_eq!(base_sync.remote_base_hash, fixture.incoming);
+        assert!(base_sync.can_integrate);
+        assert_eq!(base_sync.merge.relation, "fastForward");
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "refs/heads/main"]),
+            fixture.incoming
+        );
+
+        integrate_base(&fixture.repo, plan, true).unwrap();
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "HEAD"]),
+            fixture.incoming
+        );
+    }
+
+    #[test]
+    fn pull_on_dev_blocks_base_integration_when_local_base_diverged() {
+        let fixture = Fixture::new();
+        git(&fixture.repo.path, &["switch", "-c", "dev"]);
+        git(
+            &fixture.repo.path,
+            &["push", "equipo", "HEAD:refs/heads/dev"],
+        );
+        git(
+            &fixture.repo.path,
+            &["config", "branch.dev.remote", "equipo"],
+        );
+        git(
+            &fixture.repo.path,
+            &["config", "branch.dev.merge", "refs/heads/dev"],
+        );
+        git(&fixture.repo.path, &["switch", "main"]);
+        fs::write(fixture.repo.path.join("local-main.txt"), "local only\n").unwrap();
+        git(&fixture.repo.path, &["add", "--all"]);
+        git(&fixture.repo.path, &["commit", "-m", "local main diverged"]);
+        let local_main_head = git(&fixture.repo.path, &["rev-parse", "HEAD"]);
+        git(&fixture.repo.path, &["switch", "dev"]);
+
+        let plan = fixture.plan();
+        let base_sync = plan.view.base_sync.as_ref().expect("expected base_sync");
+        assert!(!base_sync.base_updated);
+        assert_eq!(base_sync.base_relation, "diverged");
+        assert!(!base_sync.can_integrate);
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "refs/heads/main"]),
+            local_main_head
+        );
+
+        let err = integrate_base(&fixture.repo, plan, true).unwrap_err();
+        assert_eq!(err.code, "PULL_BASE_UNAVAILABLE");
+        assert_eq!(
+            git(&fixture.repo.path, &["rev-parse", "HEAD"]),
+            fixture.base
+        );
     }
 }

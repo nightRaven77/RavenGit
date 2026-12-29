@@ -373,3 +373,138 @@ it("muestra advertencia clara y accesos rápidos si el Stash queda preservado tr
   await screen.findByText(/Tu copia sigue intacta en Stash/);
   expect(screen.getByRole("button", { name: "Ir a Ramas" })).toBeTruthy();
 });
+
+it("actualiza main por fast-forward en Pull y permite integrar main en dev", async () => {
+  const devOptions: PullOptions = {
+    ...options,
+    branch: "dev",
+    remoteBranch: "dev",
+    baseBranch: "main",
+  };
+  const devPreview: PullPreview = {
+    ...preview,
+    remoteBranch: "dev",
+    merge: {
+      ...preview.merge,
+      source: "refs/remotes/equipo/dev",
+      destination: "dev",
+      relation: "upToDate",
+      incoming: 0,
+      commits: [],
+    },
+    baseSync: {
+      remote: "equipo",
+      baseBranch: "main",
+      localBaseHash: "c".repeat(40),
+      remoteBaseHash: "c".repeat(40),
+      baseUpdated: true,
+      baseRelation: "upToDate",
+      baseIncoming: 1,
+      baseLocal: 0,
+      canIntegrate: true,
+      merge: {
+        token: "base-merge-token",
+        source: "refs/heads/main",
+        destination: "dev",
+        sourceHash: "c".repeat(40),
+        destinationHash: "a".repeat(40),
+        relation: "fastForward",
+        incoming: 1,
+        local: 0,
+        commits: [{ hash: "c".repeat(40), subject: "Merge PR #42" }],
+        truncated: false,
+        shallow: false,
+      },
+    },
+  };
+  api.mockImplementation(async (command) => {
+    if (command === "read_pull_options") return structuredClone(devOptions);
+    if (command === "preview_pull") return structuredClone(devPreview);
+    if (command === "integrate_pull_base") {
+      return { message: "Fast-forward completado.", warning: null };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+
+  mount();
+  await screen.findByText(/Rama base detectada:/);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Confirmar Fetch y revisar Pull" }),
+  );
+  await screen.findByText(
+    /Tu rama local main se actualizó por fast-forward a cccccccc/,
+  );
+  await screen.findByText(/Merge PR #42/);
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Integrar main en dev" }),
+  );
+  await screen.findByText("Fast-forward completado.");
+  expect(api).toHaveBeenCalledWith("integrate_pull_base", {
+    id: "fixture",
+    previewToken: devPreview.token,
+  });
+});
+
+it("advierte y bloquea integrar rama base cuando main local divergió", async () => {
+  const devOptions: PullOptions = {
+    ...options,
+    branch: "dev",
+    remoteBranch: "dev",
+    baseBranch: "main",
+  };
+  const divergedPreview: PullPreview = {
+    ...preview,
+    remoteBranch: "dev",
+    merge: {
+      ...preview.merge,
+      source: "refs/remotes/equipo/dev",
+      destination: "dev",
+      relation: "upToDate",
+      incoming: 0,
+      commits: [],
+    },
+    baseSync: {
+      remote: "equipo",
+      baseBranch: "main",
+      localBaseHash: "d".repeat(40),
+      remoteBaseHash: "c".repeat(40),
+      baseUpdated: false,
+      baseRelation: "diverged",
+      baseIncoming: 1,
+      baseLocal: 1,
+      canIntegrate: false,
+      merge: {
+        token: "base-merge-token",
+        source: "refs/heads/main",
+        destination: "dev",
+        sourceHash: "d".repeat(40),
+        destinationHash: "a".repeat(40),
+        relation: "diverged",
+        incoming: 1,
+        local: 1,
+        commits: [],
+        truncated: false,
+        shallow: false,
+      },
+    },
+  };
+  api.mockImplementation(async (command) => {
+    if (command === "read_pull_options") return structuredClone(devOptions);
+    if (command === "preview_pull") return structuredClone(divergedPreview);
+    throw new Error(`Unexpected command: ${command}`);
+  });
+
+  mount();
+  await userEvent.click(
+    await screen.findByRole("button", {
+      name: "Confirmar Fetch y revisar Pull",
+    }),
+  );
+  await screen.findByText(
+    /Resuelve la divergencia de main antes de integrarla/,
+  );
+  expect(
+    screen.queryByRole("button", { name: "Integrar main en dev" }),
+  ).toBeNull();
+});

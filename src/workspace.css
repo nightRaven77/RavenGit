@@ -170,6 +170,56 @@
 .workspace-shell .branch-button {
   padding: 5px 6px;
 }
+.sidebar-branch-actions {
+  padding: 2px 0 6px;
+}
+.sidebar-manage-branches-btn {
+  width: 100%;
+  font-size: 11px;
+  padding: 4px 8px;
+  gap: 6px;
+  justify-content: flex-start;
+  border-radius: 5px;
+}
+.sidebar-branch-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 4px;
+}
+.sidebar-branch-row .branch-button {
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-branch-switch-btn {
+  position: absolute;
+  right: 3px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+  background: var(--bg-elevated);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-text);
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  box-shadow: -8px 0 10px var(--bg-hover);
+}
+.sidebar-branch-row:hover .sidebar-branch-switch-btn,
+.sidebar-branch-row:focus-within .sidebar-branch-switch-btn,
+.sidebar-branch-row.switching .sidebar-branch-switch-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.sidebar-branch-switch-btn:hover:not(:disabled) {
+  background: var(--bg-selected);
+}
+.sidebar-branch-switch-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
 .workspace-shell .sidebar-foot {
   font-size: 10.5px;
   padding: 12px;

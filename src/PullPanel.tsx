@@ -108,7 +108,12 @@ export default function PullPanel({
   }, [active, repoId]);
 
   async function perform(
-    kind: "authorize" | "preview" | "integrate" | "stashIntegrate",
+    kind:
+      | "authorize"
+      | "preview"
+      | "integrate"
+      | "stashIntegrate"
+      | "integrateBase",
   ) {
     if (
       flight.current ||
@@ -116,7 +121,9 @@ export default function PullPanel({
       !state ||
       (kind === "preview" && !canFetch) ||
       (kind === "integrate" && (!canDirectIntegrate || !review)) ||
-      (kind === "stashIntegrate" && (!canGuidedStashPull || !review))
+      (kind === "stashIntegrate" && (!canGuidedStashPull || !review)) ||
+      (kind === "integrateBase" &&
+        (!canDirectIntegrate || !review?.baseSync?.canIntegrate))
     )
       return;
     flight.current = true;
@@ -124,15 +131,19 @@ export default function PullPanel({
     const operation =
       kind === "preview"
         ? "fetch"
-        : kind === "integrate" || kind === "stashIntegrate"
-          ? "pull"
-          : "trust";
+        : kind === "integrateBase"
+          ? "syncBase"
+          : kind === "integrate" || kind === "stashIntegrate"
+            ? "pull"
+            : "trust";
     const destination =
       kind === "preview"
         ? `${state.remote ?? "remoto"}/${state.remoteBranch ?? "upstream"}`
-        : kind === "integrate" || kind === "stashIntegrate"
-          ? (state.branch ?? "Rama actual")
-          : "Confianza local";
+        : kind === "integrateBase"
+          ? `${review?.baseSync?.baseBranch ?? state.baseBranch ?? "base"} → ${state.branch ?? "Rama actual"}`
+          : kind === "integrate" || kind === "stashIntegrate"
+            ? (state.branch ?? "Rama actual")
+            : "Confianza local";
     setBusy(true);
     onLock(true);
     setError("");
@@ -143,9 +154,11 @@ export default function PullPanel({
         ? "Ejecutando Fetch en el remoto…"
         : kind === "stashIntegrate"
           ? "Guardando en Stash, integrando Pull y restaurando cambios…"
-          : kind === "integrate"
-            ? "Integrando Pull con merge…"
-            : "Autorizando repositorio…",
+          : kind === "integrateBase"
+            ? "Integrando rama base con merge…"
+            : kind === "integrate"
+              ? "Integrando Pull con merge…"
+              : "Autorizando repositorio…",
     );
     const activeReview = review;
     setReview(null);
@@ -159,18 +172,22 @@ export default function PullPanel({
           ? "Fetch en curso"
           : kind === "stashIntegrate"
             ? "Stash + Pull en curso"
-            : kind === "integrate"
-              ? "Integrando Pull"
-              : "Autorizando repositorio",
+            : kind === "integrateBase"
+              ? "Integrando rama base"
+              : kind === "integrate"
+                ? "Integrando Pull"
+                : "Autorizando repositorio",
       destination,
       message:
         kind === "stashIntegrate"
           ? "Guardando cambios en Stash, integrando commits y restaurando tu trabajo…"
-          : kind === "integrate"
-            ? "Integrando mediante merge explícito…"
-            : kind === "preview"
-              ? "Contactando al remoto para actualizar la referencia de seguimiento…"
-              : "Aplicando la operación revisada…",
+          : kind === "integrateBase"
+            ? "Integrando commits de la rama base mediante merge explícito…"
+            : kind === "integrate"
+              ? "Integrando mediante merge explícito…"
+              : kind === "preview"
+                ? "Contactando al remoto para actualizar la referencia de seguimiento…"
+                : "Aplicando la operación revisada…",
     });
     try {
       let resultMessage =
@@ -185,8 +202,9 @@ export default function PullPanel({
           ...(includeTagsOnFetch ? { includeTags: true } : {}),
         });
         setReview(next);
-        resultMessage =
-          "Fetch completado. No se han integrado cambios: revisa los commits y confirma el merge por separado.";
+        resultMessage = next.baseSync?.baseUpdated
+          ? `Fetch completado y rama base ${next.baseSync.baseBranch} avanzada por fast-forward. Revisa los commits y confirma el merge por separado.`
+          : "Fetch completado. No se han integrado cambios: revisa los commits y confirma el merge por separado.";
         resultWarning = next.tagsWarning ?? "";
         setNotice([resultMessage, resultWarning].filter(Boolean).join(" "));
       } else if (kind === "integrate") {
@@ -197,6 +215,17 @@ export default function PullPanel({
         resultMessage = result.message;
         resultWarning = result.warning ?? "";
         setNotice([resultMessage, resultWarning].filter(Boolean).join(" "));
+      } else if (kind === "integrateBase") {
+        const result = await invoke<BranchOutcome>("integrate_pull_base", {
+          id: repoId,
+          previewToken: activeReview!.token,
+        });
+        resultMessage = result.message;
+        resultWarning = result.warning ?? "";
+        setNotice([resultMessage, resultWarning].filter(Boolean).join(" "));
+        if (resultWarning) {
+          setWarningBanner(resultWarning);
+        }
       } else {
         const result = await invoke<PullStashOutcome>(
           "integrate_pull_with_stash",
@@ -237,9 +266,11 @@ export default function PullPanel({
               ? resultWarning
                 ? "Pull integrado con seguimiento pendiente"
                 : "Stash + Pull completado"
-              : kind === "integrate"
-                ? "Pull integrado"
-                : "Repositorio autorizado",
+              : kind === "integrateBase"
+                ? "Rama base integrada"
+                : kind === "integrate"
+                  ? "Pull integrado"
+                  : "Repositorio autorizado",
         destination,
         message: resultMessage,
         warning: resultWarning || undefined,
@@ -256,9 +287,11 @@ export default function PullPanel({
         title:
           kind === "preview"
             ? "Fetch no completado"
-            : kind === "integrate" || kind === "stashIntegrate"
-              ? "Pull no integrado"
-              : "Autorización no completada",
+            : kind === "integrateBase"
+              ? "Rama base no integrada"
+              : kind === "integrate" || kind === "stashIntegrate"
+                ? "Pull no integrado"
+                : "Autorización no completada",
         destination,
         message: text,
       });
@@ -395,6 +428,12 @@ export default function PullPanel({
                 <strong>{state.remoteBranch ?? "Sin configurar"}</strong>
               </p>
               <p>{state.url}</p>
+              {state.baseBranch && (
+                <p>
+                  Rama base detectada: <strong>{state.baseBranch}</strong> (se
+                  comprobará y actualizará por fast-forward al hacer Fetch).
+                </p>
+              )}
               {state.restriction && (
                 <DialogBanner variant="warning" role="alert">
                   {state.restriction}
@@ -664,6 +703,84 @@ export default function PullPanel({
               >
                 Confirmar integración con merge
               </button>
+              {review.baseSync &&
+                (review.baseSync.baseUpdated ||
+                  review.baseSync.merge.relation !== "upToDate" ||
+                  review.baseSync.baseRelation === "diverged") && (
+                  <section
+                    className="trust-panel pull-base-sync-card"
+                    aria-label="Sincronizar rama base"
+                  >
+                    <h3>
+                      Rama base ({review.baseSync.baseBranch} ←{" "}
+                      {review.baseSync.remote}/{review.baseSync.baseBranch})
+                    </h3>
+                    <p>
+                      {review.baseSync.baseUpdated
+                        ? `Tu rama local ${review.baseSync.baseBranch} se actualizó por fast-forward a ${review.baseSync.remoteBaseHash.slice(0, 8)}.`
+                        : review.baseSync.baseRelation === "diverged"
+                          ? `Tu rama local ${review.baseSync.baseBranch} y ${review.baseSync.remote}/${review.baseSync.baseBranch} han divergido (${review.baseSync.baseIncoming} entrantes, ${review.baseSync.baseLocal} locales).`
+                          : review.baseSync.baseRelation === "ahead"
+                            ? `Tu rama local ${review.baseSync.baseBranch} tiene ${review.baseSync.baseLocal} commits locales sin publicar.`
+                            : review.baseSync.baseRelation === "fastForward"
+                              ? `${review.baseSync.remote}/${review.baseSync.baseBranch} tiene ${review.baseSync.baseIncoming} commits listos (no se movió ${review.baseSync.baseBranch} porque está abierta en otro worktree).`
+                              : `${review.baseSync.baseBranch} ya está al día con ${review.baseSync.remote}/${review.baseSync.baseBranch}.`}
+                    </p>
+                    {review.baseSync.baseRelation === "diverged" ? (
+                      <p className="pull-guided-warning" role="status">
+                        Resuelve la divergencia de {review.baseSync.baseBranch}{" "}
+                        antes de integrarla en{" "}
+                        {review.baseSync.merge.destination}.
+                      </p>
+                    ) : review.baseSync.merge.relation === "upToDate" ? (
+                      <p className="pull-uptodate-note">
+                        Tu rama {review.baseSync.merge.destination} ya contiene
+                        los commits de {review.baseSync.baseBranch}.
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          {review.baseSync.merge.relation === "fastForward"
+                            ? `Avance directo disponible hacia ${review.baseSync.merge.destination}.`
+                            : `Ramas divergentes: merge de dos padres en ${review.baseSync.merge.destination}, con posible resolución de conflictos.`}
+                        </p>
+                        <p>
+                          {review.baseSync.merge.incoming} commits por integrar
+                          desde {review.baseSync.baseBranch} ·{" "}
+                          {review.baseSync.merge.local} exclusivos de tu rama.
+                        </p>
+                        {review.baseSync.merge.commits.length > 0 && (
+                          <ul aria-label="Commits entrantes de rama base">
+                            {review.baseSync.merge.commits.map((commit) => (
+                              <li key={commit.hash}>
+                                <code>{commit.hash.slice(0, 8)}</code>{" "}
+                                {commit.subject}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {hasPendingChanges && (
+                          <p className="pull-guided-warning" role="status">
+                            Guarda o haz Stash de tus cambios pendientes antes
+                            de integrar {review.baseSync.baseBranch} en{" "}
+                            {review.baseSync.merge.destination}.
+                          </p>
+                        )}
+                        <button
+                          type="button"
+                          className="button primary"
+                          disabled={
+                            !canDirectIntegrate || !review.baseSync.canIntegrate
+                          }
+                          onClick={() => void perform("integrateBase")}
+                        >
+                          Integrar {review.baseSync.baseBranch} en{" "}
+                          {review.baseSync.merge.destination}
+                        </button>
+                      </>
+                    )}
+                  </section>
+                )}
             </section>
           )}
         </div>

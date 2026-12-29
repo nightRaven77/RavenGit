@@ -68,6 +68,7 @@ export interface SidebarProps {
   onOpenSnapshots: () => void;
   onOpenLfsSubmodules: () => void;
   onOpenPullRequests?: () => void;
+  onOpenSyncBase?: () => void;
   prCount?: number;
   onOpenUndo: (direction: "undo" | "redo") => void;
   onOpenEnvironment?: () => void;
@@ -77,6 +78,9 @@ export interface SidebarProps {
   onOpenRefContextMenu: (refItem: GitRef, x: number, y: number) => void;
   onOpenRepositoryPath: (path: string) => void;
   onOpenWorktreeContextMenu: (wt: WorktreeItem, x: number, y: number) => void;
+  switchingBranch?: string | null;
+  onSwitchBranch?: (branchName: string) => void;
+  onManageBranches?: () => void;
 }
 
 export default function Sidebar({
@@ -110,12 +114,16 @@ export default function Sidebar({
   onOpenSnapshots,
   onOpenLfsSubmodules,
   onOpenPullRequests,
+  onOpenSyncBase,
   prCount = 0,
   onOpenUndo,
   onJumpToHash,
   onOpenRefContextMenu,
   onOpenRepositoryPath,
   onOpenWorktreeContextMenu,
+  switchingBranch = null,
+  onSwitchBranch,
+  onManageBranches,
 }: SidebarProps) {
   const [refFilter, setRefFilter] = useState("");
   const [repoMenuOpen, setRepoMenuOpen] = useState(false);
@@ -430,6 +438,29 @@ export default function Sidebar({
                     <span>Ramas</span>
                   </span>
                 </button>
+                {onOpenSyncBase && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="workspace-tools-item"
+                    disabled={!repo || writing}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onOpenSyncBase();
+                    }}
+                  >
+                    <span className="menu-item-main">
+                      <span
+                        className="menu-item-icon tone-cyan"
+                        aria-hidden="true"
+                      >
+                        <AnimSyncIcon width={14} height={14} />
+                      </span>
+                      <span>Sincronizar rama base…</span>
+                    </span>
+                    <kbd className="workspace-tools-shortcut">⇧⌘M</kbd>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -722,6 +753,69 @@ export default function Sidebar({
             const leaf = prefix
               ? shortName.slice(prefix.length + 1)
               : shortName;
+            if (r.kind === "branch") {
+              const isCurrent = shortName === repo?.branch;
+              const isSwitching = switchingBranch === shortName;
+              return (
+                <div
+                  key={r.name}
+                  className={`sidebar-branch-row${isCurrent ? " current" : ""}${isSwitching ? " switching" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="branch-button"
+                    disabled={writing}
+                    onClick={() => onJumpToHash(r.hash)}
+                    onDoubleClick={() => {
+                      if (
+                        !isCurrent &&
+                        !writing &&
+                        !switchingBranch &&
+                        onSwitchBranch
+                      ) {
+                        onSwitchBranch(shortName);
+                      }
+                    }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      onOpenRefContextMenu(r, event.clientX, event.clientY);
+                    }}
+                    title={
+                      isCurrent
+                        ? `Rama activa: ${shortName}. Clic para localizar en el historial`
+                        : `Clic para localizar ${shortName} en el historial · Doble clic o Cambiar para activar esta rama`
+                    }
+                  >
+                    <span className={`branch-dot ${r.kind}`} />
+                    <span className="truncate">
+                      {prefix ? (
+                        <>
+                          <span className="branch-prefix">{prefix}/</span>
+                          {leaf}
+                        </>
+                      ) : (
+                        shortName
+                      )}
+                    </span>
+                    {isCurrent && (
+                      <span className="current-indicator">actual</span>
+                    )}
+                  </button>
+                  {!isCurrent && onSwitchBranch && (
+                    <button
+                      type="button"
+                      className="sidebar-branch-switch-btn"
+                      disabled={writing || switchingBranch !== null}
+                      aria-label={`Cambiar a ${shortName}`}
+                      title={`Cambiar a ${shortName}`}
+                      onClick={() => onSwitchBranch(shortName)}
+                    >
+                      {isSwitching ? "…" : "Cambiar"}
+                    </button>
+                  )}
+                </div>
+              );
+            }
             return (
               <button
                 className="branch-button"
@@ -804,6 +898,32 @@ export default function Sidebar({
                 </span>
                 <span>{group.refs.length}</span>
               </summary>
+              {group.label === "RAMAS LOCALES" && repo && (
+                <div className="sidebar-branch-actions">
+                  <button
+                    type="button"
+                    className={
+                      view === "branches"
+                        ? "nav-active sidebar-manage-branches-btn"
+                        : "nav-button sidebar-manage-branches-btn"
+                    }
+                    disabled={writing}
+                    onClick={() =>
+                      onManageBranches
+                        ? onManageBranches()
+                        : onSelectView("branches")
+                    }
+                  >
+                    <span
+                      className="menu-item-icon tone-git"
+                      aria-hidden="true"
+                    >
+                      <AnimBranchIcon width={12} height={12} />
+                    </span>
+                    Gestionar ramas…
+                  </button>
+                </div>
+              )}
               {group.refs.length ? (
                 group.label === "RAMAS LOCALES" ? (
                   renderLocalBranches()

@@ -35,6 +35,7 @@ it("renderiza las 4 categorías y los atajos reales de RavenGit", () => {
   ).toBeTruthy();
 
   expect(screen.getByText(/Paleta de comandos/i)).toBeTruthy();
+  expect(screen.getByText(/Sincronizar rama base/i)).toBeTruthy();
   expect(screen.getByText(/Deshacer última operación local/i)).toBeTruthy();
   expect(screen.getByText(/Búsqueda profunda en historial/i)).toBeTruthy();
   expect(screen.getByText(/Confirmar commit desde resumen/i)).toBeTruthy();
@@ -44,6 +45,10 @@ it("filtra atajos normalizando acentos y muestra estado vacío sin coincidencias
   render(<ShortcutsDialog onClose={vi.fn()} />);
   const input = screen.getByRole("textbox", { name: "Filtrar atajos" });
 
+  await userEvent.type(input, "sync-pr");
+  expect(screen.getByText(/Sincronizar rama base/i)).toBeTruthy();
+
+  await userEvent.clear(input);
   await userEvent.type(input, "deshacer");
   expect(screen.getByText(/Deshacer última operación local/i)).toBeTruthy();
   expect(screen.queryByText(/Paleta de comandos/i)).toBeNull();

@@ -40,6 +40,7 @@ mod ssh;
 mod stash;
 mod state;
 mod submodules;
+mod sync_base;
 mod tag_push;
 mod tags;
 mod trust;
@@ -123,6 +124,10 @@ pub fn run() {
             commands::sync::preview_pull,
             commands::sync::integrate_pull,
             commands::sync::integrate_pull_with_stash,
+            commands::sync::integrate_pull_base,
+            commands::sync::read_sync_base_options,
+            commands::sync::preview_sync_base,
+            commands::sync::confirm_sync_base,
             commands::workspace::authorize_repository,
             commands::workspace::revoke_repository_authorization,
             commands::workspace::read_file_diff,

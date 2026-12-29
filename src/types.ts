@@ -118,11 +118,20 @@ export interface RemotesState {
   remotes: RemoteInfo[];
   trusted: boolean;
 }
+export interface BaseSyncHint {
+  remote: string;
+  baseBranch: string;
+  currentBranch: string;
+  incoming: number;
+  baseUpdated: boolean;
+}
 export interface RemoteOperationResult {
   state: RemotesState | null;
   message: string;
   completedAt: number | null;
   warning: string | null;
+  updatedBranches?: string[];
+  baseSyncHint?: BaseSyncHint | null;
 }
 
 export interface PushOptions {
@@ -158,13 +167,14 @@ export interface BranchesState {
   trusted: boolean;
   current: string | null;
   head: string | null;
-  branches: { name: string; hash: string }[];
+  branches: { name: string; hash: string; merged?: boolean }[];
   restriction: string | null;
 }
 export type BranchEdit =
   | { kind: "create"; name: string }
   | { kind: "switch"; name: string }
-  | { kind: "rename"; source: string; name: string };
+  | { kind: "rename"; source: string; name: string }
+  | { kind: "delete"; name: string; force: boolean };
 export interface BranchOutcome {
   message: string;
   warning: string | null;
@@ -219,6 +229,7 @@ export interface PullOptions {
   trackedChanges?: number;
   untrackedChanges?: number;
   canStashAndPull?: boolean;
+  baseBranch?: string | null;
 }
 
 export interface PullStashOutcome {
@@ -231,6 +242,19 @@ export interface PullStashOutcome {
   conflicts: string[];
 }
 
+export interface PullBaseSyncPreview {
+  remote: string;
+  baseBranch: string;
+  localBaseHash: string;
+  remoteBaseHash: string;
+  baseUpdated: boolean;
+  baseRelation: "upToDate" | "fastForward" | "ahead" | "diverged";
+  baseIncoming: number;
+  baseLocal: number;
+  merge: MergePreview;
+  canIntegrate: boolean;
+}
+
 export interface PullPreview {
   token: string;
   remote: string;
@@ -239,6 +263,51 @@ export interface PullPreview {
   fetchedAt: number;
   merge: MergePreview;
   tagsWarning?: string | null;
+  baseSync?: PullBaseSyncPreview | null;
+}
+
+export interface SyncBaseRemoteOption {
+  name: string;
+  url: string;
+}
+
+export interface SyncBaseOptions {
+  token: string;
+  trusted: boolean;
+  currentBranch: string | null;
+  branches: string[];
+  defaultBaseBranch: string | null;
+  remotes: SyncBaseRemoteOption[];
+  defaultRemote: string | null;
+  restriction: string | null;
+  integrationRestriction: string | null;
+  pendingChanges: number;
+}
+
+export interface SyncBasePreview {
+  token: string;
+  remote: string;
+  url: string;
+  baseBranch: string;
+  currentBranch: string;
+  sameBranch: boolean;
+  localBaseHash: string;
+  remoteBaseHash: string;
+  baseRelation: "upToDate" | "fastForward" | "ahead" | "diverged";
+  baseIncoming: number;
+  baseLocal: number;
+  canSyncBase: boolean;
+  merge: MergePreview;
+  canConfirm: boolean;
+  fetchedAt: number;
+}
+
+export interface SyncBaseOutcome {
+  message: string;
+  warning: string | null;
+  baseUpdated: boolean;
+  merged: boolean;
+  mergePending: boolean;
 }
 export type RebasePreview = {
   token: string;

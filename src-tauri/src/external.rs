@@ -631,116 +631,167 @@ fn clean_entry_path(path: &Path) -> Result<PathBuf> {
     clean_existing_path(path, false)
 }
 
-#[cfg(target_os = "macos")]
-fn build_command(repo_path: &Path, target: &ExternalApp) -> Command {
+fn prefixed_path_arg(prefix: &str, path: &Path) -> std::ffi::OsString {
+    let mut arg = std::ffi::OsString::from(prefix);
+    arg.push(path.as_os_str());
+    arg
+}
+
+fn encode_uri_path(path: &Path) -> String {
+    let mut out = String::new();
+    for byte in path.to_string_lossy().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(*byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchStyle {
+    PassPath,
+    FlagAndPath(&'static [&'static str]),
+    PrefixedPath(&'static str),
+    UriPath(&'static str),
+    CurrentDir(&'static [&'static str]),
+}
+
+fn launch_style_for(target: &ExternalApp) -> LaunchStyle {
     match target.kind {
-        ExternalKind::Explorer => {
-            let mut cmd = Command::new("open");
-            cmd.arg(repo_path);
-            cmd
-        }
-        ExternalKind::Editor | ExternalKind::Terminal => {
-            let is_bundle = target.command.ends_with(".app")
-                || (target.kind == ExternalKind::Terminal && target.command == "Terminal");
-            if is_bundle {
-                let mut cmd = Command::new("open");
-                cmd.arg("-a").arg(&target.command);
-                if target.id == "alacritty" {
-                    cmd.arg("--args").arg("--working-directory").arg(repo_path);
-                } else {
-                    cmd.arg(repo_path);
-                }
-                cmd
-            } else {
-                let mut cmd = Command::new(&target.command);
-                cmd.arg(repo_path);
-                cmd
+        ExternalKind::Explorer | ExternalKind::Editor => LaunchStyle::PassPath,
+        ExternalKind::Terminal => match target.id.as_str() {
+            "wezterm" => LaunchStyle::FlagAndPath(&["start", "--cwd"]),
+            "kitty" => LaunchStyle::FlagAndPath(&["--directory"]),
+            "alacritty" | "gnome-terminal" | "xfce4-terminal" => {
+                LaunchStyle::FlagAndPath(&["--working-directory"])
             }
-        }
+            "konsole" => LaunchStyle::FlagAndPath(&["--workdir"]),
+            "hyper" => LaunchStyle::FlagAndPath(&[]),
+            "windows-terminal" => LaunchStyle::FlagAndPath(&["-d"]),
+            "ghostty" => LaunchStyle::PrefixedPath("--working-directory="),
+            "git-bash" => LaunchStyle::PrefixedPath("--cd="),
+            "warp" => LaunchStyle::UriPath("warp://action/new_window?path="),
+            "pwsh" | "powershell" => LaunchStyle::CurrentDir(&["-NoExit"]),
+            "cmd" => LaunchStyle::CurrentDir(&["/K"]),
+            "terminal" | "iterm2" => LaunchStyle::PassPath,
+            _ => LaunchStyle::CurrentDir(&[]),
+        },
     }
 }
 
-#[cfg(target_os = "windows")]
-fn build_command(repo_path: &Path, target: &ExternalApp) -> Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    match target.kind {
-        ExternalKind::Explorer => {
-            let mut cmd = Command::new(&target.command);
-            cmd.arg(repo_path);
-            cmd
-        }
-        ExternalKind::Terminal => {
-            let mut cmd = Command::new(&target.command);
-            match target.id.as_str() {
-                "windows-terminal" => {
-                    cmd.arg("-d").arg(repo_path);
+fn build_styled_command(
+    repo_path: &Path,
+    command: &str,
+    style: LaunchStyle,
+    macos_bundle: bool,
+    set_cwd: bool,
+) -> Command {
+    let mut cmd = if macos_bundle {
+        let mut cmd = Command::new("open");
+        match style {
+            LaunchStyle::PassPath => {
+                cmd.arg("-a").arg(command).arg(repo_path);
+            }
+            LaunchStyle::FlagAndPath(flags) => {
+                cmd.arg("-n").arg("-a").arg(command).arg("--args");
+                for flag in flags {
+                    cmd.arg(flag);
                 }
-                "git-bash" => {
-                    cmd.arg(format!("--cd={}", repo_path.to_string_lossy()));
-                }
-                "pwsh" | "powershell" => {
-                    cmd.arg("-NoExit")
-                        .current_dir(repo_path)
-                        .creation_flags(CREATE_NEW_CONSOLE);
-                }
-                _ => {
-                    cmd.arg("/K")
-                        .current_dir(repo_path)
-                        .creation_flags(CREATE_NEW_CONSOLE);
+                cmd.arg(repo_path);
+            }
+            LaunchStyle::PrefixedPath(prefix) => {
+                cmd.arg("-n")
+                    .arg("-a")
+                    .arg(command)
+                    .arg("--args")
+                    .arg(prefixed_path_arg(prefix, repo_path));
+            }
+            LaunchStyle::UriPath(prefix) => {
+                cmd.arg("-a")
+                    .arg(command)
+                    .arg(format!("{prefix}{}", encode_uri_path(repo_path)));
+            }
+            LaunchStyle::CurrentDir(flags) => {
+                if !flags.is_empty() {
+                    cmd.arg("-n").arg("-a").arg(command).arg("--args");
+                    for flag in flags {
+                        cmd.arg(flag);
+                    }
+                } else {
+                    cmd.arg("-a").arg(command);
                 }
             }
-            cmd
         }
-        ExternalKind::Editor => {
-            let mut cmd = Command::new(&target.command);
-            cmd.arg(repo_path);
+        cmd
+    } else {
+        let mut cmd = Command::new(command);
+        match style {
+            LaunchStyle::PassPath => {
+                cmd.arg(repo_path);
+            }
+            LaunchStyle::FlagAndPath(flags) => {
+                for flag in flags {
+                    cmd.arg(flag);
+                }
+                cmd.arg(repo_path);
+            }
+            LaunchStyle::PrefixedPath(prefix) => {
+                cmd.arg(prefixed_path_arg(prefix, repo_path));
+            }
+            LaunchStyle::UriPath(prefix) => {
+                cmd.arg(format!("{prefix}{}", encode_uri_path(repo_path)));
+            }
+            LaunchStyle::CurrentDir(flags) => {
+                for flag in flags {
+                    cmd.arg(flag);
+                }
+            }
+        }
+        cmd
+    };
+
+    if set_cwd {
+        cmd.current_dir(repo_path);
+    }
+    cmd
+}
+
+fn build_command(repo_path: &Path, target: &ExternalApp) -> Command {
+    let style = launch_style_for(target);
+    let macos_bundle = cfg!(target_os = "macos")
+        && target.kind != ExternalKind::Explorer
+        && (target.command.ends_with(".app")
+            || (target.kind == ExternalKind::Terminal && target.command == "Terminal"));
+    let set_cwd = target.kind == ExternalKind::Terminal;
+    let command = if cfg!(target_os = "macos") && target.kind == ExternalKind::Explorer {
+        "open"
+    } else {
+        target.command.as_str()
+    };
+
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
+    let mut cmd = build_styled_command(repo_path, command, style, macos_bundle, set_cwd);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        if target.kind == ExternalKind::Terminal && matches!(style, LaunchStyle::CurrentDir(_)) {
+            cmd.creation_flags(CREATE_NEW_CONSOLE);
+        } else if target.kind == ExternalKind::Editor {
             let lower = target.command.to_ascii_lowercase();
             if lower.ends_with(".cmd") || lower.ends_with(".bat") {
                 cmd.creation_flags(CREATE_NO_WINDOW);
             }
-            cmd
         }
     }
-}
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn build_command(repo_path: &Path, target: &ExternalApp) -> Command {
-    match target.kind {
-        ExternalKind::Explorer => {
-            let mut cmd = Command::new(&target.command);
-            cmd.arg(repo_path);
-            cmd
-        }
-        ExternalKind::Terminal => {
-            let mut cmd = Command::new(&target.command);
-            match target.id.as_str() {
-                "kitty" => {
-                    cmd.arg("--directory").arg(repo_path);
-                }
-                "alacritty" | "gnome-terminal" | "xfce4-terminal" => {
-                    cmd.arg("--working-directory").arg(repo_path);
-                }
-                "wezterm" => {
-                    cmd.arg("start").arg("--cwd").arg(repo_path);
-                }
-                "konsole" => {
-                    cmd.arg("--workdir").arg(repo_path);
-                }
-                _ => {
-                    cmd.current_dir(repo_path);
-                }
-            }
-            cmd
-        }
-        ExternalKind::Editor => {
-            let mut cmd = Command::new(&target.command);
-            cmd.arg(repo_path);
-            cmd
-        }
-    }
+    cmd
 }
 
 fn build_file_command(file_path: &Path, target: &ExternalApp) -> Command {
@@ -1049,5 +1100,82 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err_terminal.code, "INVALID_KIND");
+    }
+
+    #[test]
+    fn launch_styles_build_directory_commands_for_editors_and_terminals() {
+        let fixture = Fixture::new();
+        let repo_dir = fixture.0.join("mi proyecto #1 ñ");
+        fs::create_dir_all(&repo_dir).unwrap();
+        let repo_str = repo_dir.to_string_lossy();
+        let encoded = encode_uri_path(&repo_dir);
+        assert!(encoded.contains("mi%20proyecto%20%231%20%C3%B1"));
+
+        let styles = [
+            LaunchStyle::PassPath,
+            LaunchStyle::FlagAndPath(&["start", "--cwd"]),
+            LaunchStyle::PrefixedPath("--working-directory="),
+            LaunchStyle::UriPath("warp://action/new_window?path="),
+            LaunchStyle::CurrentDir(&["-NoExit"]),
+        ];
+
+        for style in styles {
+            for macos_bundle in [true, false] {
+                let cmd = build_styled_command(
+                    &repo_dir,
+                    "/Applications/CustomApp.app",
+                    style,
+                    macos_bundle,
+                    true,
+                );
+                assert_eq!(cmd.get_current_dir(), Some(repo_dir.as_path()));
+                let args: Vec<String> = cmd
+                    .get_args()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                if macos_bundle {
+                    assert_eq!(cmd.get_program(), "open");
+                    assert!(args.windows(2).any(|p| p[0] == "-a"));
+                    if args.iter().any(|arg| arg == "--args") {
+                        assert!(args.iter().any(|arg| arg == "-n"));
+                    }
+                } else {
+                    assert_eq!(cmd.get_program(), "/Applications/CustomApp.app");
+                }
+                if !matches!(style, LaunchStyle::CurrentDir(_)) {
+                    assert!(
+                        args.iter()
+                            .any(|arg| arg.contains(repo_str.as_ref()) || arg.contains(&encoded)),
+                        "missing path for {style:?} (bundle={macos_bundle}): {args:?}"
+                    );
+                }
+            }
+        }
+
+        let editor = ExternalApp {
+            id: "vscode".into(),
+            name: "Visual Studio Code".into(),
+            kind: ExternalKind::Editor,
+            command: "code".into(),
+            custom: false,
+        };
+        assert_eq!(launch_style_for(&editor), LaunchStyle::PassPath);
+        assert_eq!(build_command(&repo_dir, &editor).get_current_dir(), None);
+
+        let terminal = ExternalApp {
+            id: "wezterm".into(),
+            name: "WezTerm".into(),
+            kind: ExternalKind::Terminal,
+            command: "wezterm".into(),
+            custom: false,
+        };
+        assert_eq!(
+            launch_style_for(&terminal),
+            LaunchStyle::FlagAndPath(&["start", "--cwd"])
+        );
+        assert_eq!(
+            build_command(&repo_dir, &terminal).get_current_dir(),
+            Some(repo_dir.as_path())
+        );
     }
 }

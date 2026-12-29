@@ -175,7 +175,7 @@ export default function CommandBar({
     {
       label: "Rama",
       icon: AnimBranchIcon,
-      description: "Crear, cambiar o renombrar ramas locales",
+      description: "Crear, cambiar, renombrar o eliminar ramas locales",
       run: onBranches,
       needsRepo: true,
       group: 2,

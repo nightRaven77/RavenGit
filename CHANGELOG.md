@@ -6,7 +6,17 @@ El formato se basa en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/
 
 ---
 
-## [Unreleased]
+## [2.2.0] - 2026-12-23
+
+### Añadido
+- **Eliminación de ramas locales y cambio rápido desde el panel lateral:** eliminación de ramas locales en *Ramas* (`git branch -d` / `-D` con detección de commits sin integrar en `HEAD` o en su upstream), cambio de rama directo desde la barra lateral (botón *Cambiar*, doble clic y menú contextual) y acceso rápido *Gestionar ramas…*.
+- **Sincronización guiada de rama base (`sync-pr` / `⌘⇧M`):** nuevo diálogo *Sincronizar rama base* (`SyncBaseDialog`) con atajo `⌘⇧M` / `Ctrl+Shift+M` y accesos desde la Paleta de comandos, *Herramientas* y *Ramas* para consultar el remoto, avanzar la rama base local por *fast-forward* atómico sin cambiar de rama e integrarla en la rama activa (bloqueando divergencias y registrando en `Undo`).
+- **Actualización automática de ramas base en Fetch y Pull:** **Fetch** avanza automáticamente por *fast-forward* seguro las ramas locales inactivas cuyo remoto avanzó (sin tocar la rama activa ni ramas abiertas en otros worktrees) y avisa con acción directa cuando la rama base tiene commits sin integrar; **Pull** comprueba también la rama base (`main`/`master`/`develop`), la avanza por *fast-forward* y permite integrarla directamente en la rama activa (`integrate_pull_base`).
+
+### Corregido
+- **Directorio inicial en terminales externas:** corregida la apertura en el directorio del repositorio para WezTerm en macOS y unificado el lanzamiento de terminales en macOS, Linux y Windows mediante un modelo declarativo (`LaunchStyle`) en `src-tauri/src/external.rs` con pruebas multiplataforma simplificadas.
+
+## [2.1.0] - 2026-12-01
 
 ### Añadido
 - **Fetch y Pull con cambios pendientes (Stash guiado opt-in):** permite ejecutar *Confirmar Fetch y revisar Pull* aun con archivos modificados o sin seguimiento, muestra conteo de cambios pendientes con accesos de 1 clic (*Ir a Cambios*, *Abrir Stash…*, *Ir a Ramas*) y añade el flujo explícito **Guardar en Stash, integrar Pull y restaurar** (`integrate_pull_with_stash`, con inclusión de archivos sin seguimiento activada por defecto) conservando el stash a salvo si hay conflictos o merge pendiente.

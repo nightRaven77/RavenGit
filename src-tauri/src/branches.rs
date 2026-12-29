@@ -11,6 +11,7 @@ use std::time::Duration;
 pub struct Branch {
     pub name: String,
     pub hash: String,
+    pub merged: bool,
 }
 #[derive(Debug, Serialize)]
 pub struct State {
@@ -35,9 +36,21 @@ pub struct State {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Edit {
-    Create { name: String },
-    Switch { name: String },
-    Rename { source: String, name: String },
+    Create {
+        name: String,
+    },
+    Switch {
+        name: String,
+    },
+    Rename {
+        source: String,
+        name: String,
+    },
+    Delete {
+        name: String,
+        #[serde(default)]
+        force: bool,
+    },
 }
 #[derive(Debug, Serialize)]
 pub struct Outcome {
@@ -82,6 +95,23 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
             "refs/heads/",
         ],
     )?;
+    let merged_set: std::collections::HashSet<String> = if changes.head.is_some() {
+        git::text(
+            &repo.path,
+            &[
+                "for-each-ref",
+                "--merged=HEAD",
+                "--format=%(refname:strip=2)",
+                "refs/heads/",
+            ],
+        )
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     let branches = refs
         .lines()
         .map(|line| {
@@ -91,6 +121,7 @@ pub fn read(repo: &Repository, trusted: bool) -> Result<State> {
             Ok(Branch {
                 name: name.into(),
                 hash: hash.into(),
+                merged: merged_set.contains(name),
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -229,7 +260,7 @@ pub fn edit(repo: &Repository, token: &str, edit: Edit, trusted: bool) -> Result
         )
     })?;
     let (name, source) = match &edit {
-        Edit::Create { name } | Edit::Switch { name } => (name, None),
+        Edit::Create { name } | Edit::Switch { name } | Edit::Delete { name, .. } => (name, None),
         Edit::Rename { source, name } => (name, Some(source)),
     };
     valid_name(repo, name)?;
@@ -237,7 +268,8 @@ pub fn edit(repo: &Repository, token: &str, edit: Edit, trusted: bool) -> Result
         valid_name(repo, source)?;
     }
     let existing = state.branches.iter().find(|branch| branch.name == *name);
-    if !matches!(edit, Edit::Switch { .. })
+    let target_merged = existing.is_some_and(|branch| branch.merged);
+    if !matches!(edit, Edit::Switch { .. } | Edit::Delete { .. })
         && state
             .branches
             .iter()
@@ -348,6 +380,29 @@ pub fn edit(repo: &Repository, token: &str, edit: Edit, trusted: bool) -> Result
                 format!("Rama {source} renombrada a {name}."),
             )
         }
+        Edit::Delete { name, force } => {
+            let target = existing.ok_or_else(|| {
+                error(
+                    "BRANCH_MISSING",
+                    "La rama que quieres eliminar ya no existe.",
+                )
+            })?;
+            if state.current.as_deref() == Some(name.as_str()) {
+                return Err(error(
+                    "BRANCH_CURRENT",
+                    "No puedes eliminar la rama activa. Cambia primero a otra rama.",
+                ));
+            }
+            command.args(["branch", if *force { "-D" } else { "-d" }, "--", name]);
+            (
+                target.hash.clone(),
+                state.current.clone(),
+                format!(
+                    "Rama {name} eliminada (apuntaba a {}).",
+                    &target.hash[..8.min(target.hash.len())]
+                ),
+            )
+        }
     };
     if read(repo, true)?.token != token {
         return Err(error(
@@ -356,15 +411,62 @@ pub fn edit(repo: &Repository, token: &str, edit: Edit, trusted: bool) -> Result
         ));
     }
     let output = process::execute(command, None, Duration::from_secs(60)).map_err(|_| error("BRANCH_UNCERTAIN", "Git se interrumpió o excedió el tiempo permitido. Comprueba la rama activa y los archivos antes de repetir."))?;
+    let current = git::text(&repo.path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok()
+        .map(|value| value.trim().to_string());
+    let actual_head = git::text(&repo.path, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
+    if let Edit::Delete { name, force } = &edit {
+        let still_exists = git::text(
+            &repo.path,
+            &["rev-parse", "--verify", &format!("refs/heads/{name}")],
+        )
+        .is_ok();
+        if still_exists {
+            let unmerged_into_upstream = git::text(
+                &repo.path,
+                &["rev-parse", "--verify", &format!("{name}@{{upstream}}")],
+            )
+            .ok()
+            .is_some_and(|upstream| {
+                let mut check = process::git(&repo.path);
+                check.args([
+                    "merge-base",
+                    "--is-ancestor",
+                    &expected_hash,
+                    upstream.trim(),
+                ]);
+                !process::execute(check, None, Duration::from_secs(15)).is_ok_and(|res| res.success)
+            });
+            if !*force && (!target_merged || unmerged_into_upstream) {
+                return Err(error(
+                    "BRANCH_UNMERGED",
+                    "La rama tiene commits sin fusionar en la rama actual o en su rama de seguimiento. Si deseas eliminarla igualmente, marca la opción de forzar eliminación.",
+                ));
+            }
+            return Err(error(
+                "BRANCH_FAILED",
+                "No se pudo confirmar la eliminación de la rama. Git pudo rechazarla por locks, worktrees o cambios concurrentes. Actualiza y comprueba el estado antes de repetir.",
+            ));
+        }
+        if current != expected_current || actual_head.trim() != head {
+            return Err(error(
+                "BRANCH_FAILED",
+                "No se pudo confirmar el estado tras eliminar la rama. Actualiza y comprueba el repositorio.",
+            ));
+        }
+        return Ok(Outcome {
+            message,
+            warning: (!output.success).then(|| {
+                "La rama quedó eliminada, pero Git o un hook informó un error. Revisa sus efectos antes de continuar."
+                    .into()
+            }),
+        });
+    }
     let reference = git::text(
         &repo.path,
         &["rev-parse", "--verify", &format!("refs/heads/{name}")],
     )
     .unwrap_or_default();
-    let current = git::text(&repo.path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-        .ok()
-        .map(|value| value.trim().to_string());
-    let actual_head = git::text(&repo.path, &["rev-parse", "--verify", "HEAD"]).unwrap_or_default();
     let expected_head = if matches!(edit, Edit::Switch { .. }) {
         &expected_hash
     } else {
@@ -2469,6 +2571,151 @@ mod tests {
         assert_eq!(
             fs::read_to_string(fixture.0.path.join("archivo ü.txt")).unwrap(),
             "hidden local change\n"
+        );
+    }
+    #[test]
+    fn deletes_merged_branch_and_requires_force_for_unmerged_commits() {
+        let fixture = Fixture::new();
+        let initial_head = fixture.git(&["rev-parse", "HEAD"]);
+        fixture.git(&["branch", "merged-branch"]);
+        fixture.git(&["switch", "-c", "unmerged-branch"]);
+        fs::write(fixture.0.path.join("extra.txt"), "unmerged\n").unwrap();
+        fixture.git(&["add", "--all"]);
+        fixture.git(&["commit", "-m", "unmerged commit"]);
+        fixture.git(&["switch", "main"]);
+
+        let state = read(&fixture.0, true).unwrap();
+        let merged_info = state
+            .branches
+            .iter()
+            .find(|b| b.name == "merged-branch")
+            .unwrap();
+        let unmerged_info = state
+            .branches
+            .iter()
+            .find(|b| b.name == "unmerged-branch")
+            .unwrap();
+        assert!(merged_info.merged);
+        assert!(!unmerged_info.merged);
+
+        // Untrusted, dirty, and stale checks for Delete
+        assert_eq!(
+            edit(
+                &fixture.0,
+                &state.token,
+                Edit::Delete {
+                    name: "merged-branch".into(),
+                    force: false,
+                },
+                false,
+            )
+            .unwrap_err()
+            .code,
+            "TRUST_REQUIRED"
+        );
+        assert_eq!(
+            edit(
+                &fixture.0,
+                "stale-token",
+                Edit::Delete {
+                    name: "merged-branch".into(),
+                    force: false,
+                },
+                true,
+            )
+            .unwrap_err()
+            .code,
+            "STALE_BRANCHES"
+        );
+        fs::write(fixture.0.path.join("dirty.txt"), "dirty\n").unwrap();
+        let dirty_state = read(&fixture.0, true).unwrap();
+        assert_eq!(
+            edit(
+                &fixture.0,
+                &dirty_state.token,
+                Edit::Delete {
+                    name: "merged-branch".into(),
+                    force: false,
+                },
+                true,
+            )
+            .unwrap_err()
+            .code,
+            "BRANCH_BLOCKED"
+        );
+        fs::remove_file(fixture.0.path.join("dirty.txt")).unwrap();
+
+        // Deleting active or missing branch fails explicitly
+        assert_eq!(
+            fixture
+                .edit(Edit::Delete {
+                    name: "main".into(),
+                    force: false,
+                })
+                .unwrap_err()
+                .code,
+            "BRANCH_CURRENT"
+        );
+        assert_eq!(
+            fixture
+                .edit(Edit::Delete {
+                    name: "missing-branch".into(),
+                    force: false,
+                })
+                .unwrap_err()
+                .code,
+            "BRANCH_MISSING"
+        );
+
+        // Merged branch deletes cleanly without altering HEAD or current branch
+        fixture
+            .edit(Edit::Delete {
+                name: "merged-branch".into(),
+                force: false,
+            })
+            .unwrap();
+        assert_eq!(fixture.git(&["rev-parse", "HEAD"]), initial_head);
+        assert_eq!(fixture.git(&["branch", "--show-current"]).trim(), "main");
+        assert!(
+            !read(&fixture.0, true)
+                .unwrap()
+                .branches
+                .iter()
+                .any(|b| b.name == "merged-branch")
+        );
+
+        // Unmerged branch refuses safe delete and preserves ref
+        assert_eq!(
+            fixture
+                .edit(Edit::Delete {
+                    name: "unmerged-branch".into(),
+                    force: false,
+                })
+                .unwrap_err()
+                .code,
+            "BRANCH_UNMERGED"
+        );
+        assert!(
+            read(&fixture.0, true)
+                .unwrap()
+                .branches
+                .iter()
+                .any(|b| b.name == "unmerged-branch")
+        );
+
+        // Force delete removes unmerged branch
+        fixture
+            .edit(Edit::Delete {
+                name: "unmerged-branch".into(),
+                force: true,
+            })
+            .unwrap();
+        assert!(
+            !read(&fixture.0, true)
+                .unwrap()
+                .branches
+                .iter()
+                .any(|b| b.name == "unmerged-branch")
         );
     }
 }

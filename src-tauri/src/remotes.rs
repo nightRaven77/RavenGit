@@ -57,6 +57,8 @@ pub struct OperationResult {
     pub message: String,
     pub completed_at: Option<u64>,
     pub warning: Option<String>,
+    pub updated_branches: Vec<String>,
+    pub base_sync_hint: Option<crate::sync_base::BaseSyncHint>,
 }
 pub(crate) struct Output {
     pub(crate) bytes: Vec<u8>,
@@ -433,7 +435,24 @@ fn local_change(repo: &Repository, args: &[&str]) -> Result<()> {
     }
 }
 fn result(repo: &Repository, trusted: bool, message: String, time: Option<u64>) -> OperationResult {
-    match read(repo,trusted){Ok(state)=>OperationResult{state:Some(state),message,completed_at:time,warning:None},Err(_)=>OperationResult{state:None,message,completed_at:time,warning:Some("La operación terminó, pero la vista no pudo actualizarse. Actualiza antes de continuar.".into())}}
+    match read(repo, trusted) {
+        Ok(state) => OperationResult {
+            state: Some(state),
+            message,
+            completed_at: time,
+            warning: None,
+            updated_branches: vec![],
+            base_sync_hint: None,
+        },
+        Err(_) => OperationResult {
+            state: None,
+            message,
+            completed_at: time,
+            warning: Some("La operación terminó, pero la vista no pudo actualizarse. Actualiza antes de continuar.".into()),
+            updated_branches: vec![],
+            base_sync_hint: None,
+        },
+    }
 }
 pub fn edit(repo: &Repository, token: &str, edit: Edit, trusted: bool) -> Result<OperationResult> {
     let state = checked(repo, token, trusted)?;
@@ -596,28 +615,45 @@ pub fn contact_with_options(
         ));
     }
     let mut tag_warning = None;
-    if fetch && include_tags {
-        tag_warning = fetch_new_tags_safely(repo, name)?;
+    let mut updated_branches = Vec::new();
+    let mut base_sync_hint = None;
+    if fetch {
+        if include_tags {
+            tag_warning = fetch_new_tags_safely(repo, name)?;
+        }
+        updated_branches = crate::sync_base::fast_forward_inactive_branches_for_remote(repo, name)?;
+        base_sync_hint = crate::sync_base::detect_base_behind_hint(repo, name, &updated_branches)?;
     }
     let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .map(|t| t.as_secs());
-    let mut outcome = result(
-        repo,
-        trusted,
-        if fetch {
+    let summary = if fetch {
+        if updated_branches.is_empty() {
             if include_tags {
                 "Fetch completado: referencias de ramas y etiquetas nuevas actualizadas sin sobrescribir etiquetas locales ni hacer merge.".into()
             } else {
                 "Fetch completado: referencias de ramas actualizadas sin merge, sin cambiar tu rama ni publicar commits.".into()
             }
         } else {
-            "Acceso de lectura comprobado. Esto no verifica permisos de publicación ni actualiza el grafo.".into()
-        },
-        time,
-    );
+            let list = updated_branches.join(", ");
+            if include_tags {
+                format!(
+                    "Fetch completado: referencias y etiquetas nuevas actualizadas, y ramas locales inactivas avanzadas por fast-forward ({list})."
+                )
+            } else {
+                format!(
+                    "Fetch completado: referencias actualizadas y ramas locales inactivas avanzadas por fast-forward ({list})."
+                )
+            }
+        }
+    } else {
+        "Acceso de lectura comprobado. Esto no verifica permisos de publicación ni actualiza el grafo.".into()
+    };
+    let mut outcome = result(repo, trusted, summary, time);
     outcome.warning = tag_warning;
+    outcome.updated_branches = updated_branches;
+    outcome.base_sync_hint = base_sync_hint;
     Ok(outcome)
 }
 
@@ -1088,5 +1124,87 @@ mod tests {
             f.git(&["rev-parse", "refs/tags/v1.0"]).trim(),
             local_head.trim()
         );
+    }
+
+    #[test]
+    fn fetch_fast_forwards_inactive_local_branches_and_reports_base_hint() {
+        let f = Fixture::new();
+        let bare = f.bare();
+        f.add("origin", bare.to_str().unwrap(), None);
+        let base_head = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        // Track origin/main and create active dev branch + diverged inactive other branch
+        f.git(&["branch", "other"]);
+        f.git(&["push", "origin", "other:refs/heads/other"]);
+        f.git(&["fetch", "origin"]);
+        f.git(&["branch", "--set-upstream-to=origin/main", "main"]);
+        f.git(&["branch", "--set-upstream-to=origin/other", "other"]);
+
+        f.git(&["switch", "-c", "dev"]);
+        let dev_head = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+        // Simulate local unpushed commit on `other` so it diverged
+        f.git(&["switch", "other"]);
+        fs::write(f.repo.path.join("local-other.txt"), "local\n").unwrap();
+        f.git(&["add", "--all"]);
+        f.git(&["commit", "-m", "local other"]);
+        let local_other_head = f.git(&["rev-parse", "HEAD"]).trim().to_string();
+        f.git(&["switch", "dev"]);
+
+        // Simulate remote PR merge on origin/main and remote update on origin/other in a peer clone
+        let peer = f.root.join("peer-pr");
+        let init = std::process::Command::new("git")
+            .args([
+                "clone",
+                "-b",
+                "main",
+                bare.to_str().unwrap(),
+                peer.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(init.success());
+        crate::git::text(&peer, &["config", "user.name", "Peer"]).unwrap();
+        crate::git::text(&peer, &["config", "user.email", "peer@example.invalid"]).unwrap();
+        crate::git::text(&peer, &["config", "commit.gpgsign", "false"]).unwrap();
+        fs::write(peer.join("pr-merge.txt"), "merged\n").unwrap();
+        crate::git::text(&peer, &["add", "--all"]).unwrap();
+        crate::git::text(&peer, &["commit", "-m", "Merge PR #1"]).unwrap();
+        let remote_main_head = crate::git::text(&peer, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        crate::git::text(&peer, &["push", "origin", "main"]).unwrap();
+
+        crate::git::text(&peer, &["checkout", "other"]).unwrap();
+        fs::write(peer.join("remote-other.txt"), "remote\n").unwrap();
+        crate::git::text(&peer, &["add", "--all"]).unwrap();
+        crate::git::text(&peer, &["commit", "-m", "remote other"]).unwrap();
+        crate::git::text(&peer, &["push", "origin", "other"]).unwrap();
+
+        let s = f.state();
+        let outcome = contact(&f.repo, &s.token, "origin", true, true).unwrap();
+
+        // Active dev branch untouched
+        assert_eq!(f.git(&["rev-parse", "HEAD"]).trim(), dev_head);
+        assert_eq!(dev_head, base_head);
+        // Inactive main fast-forwarded
+        assert_eq!(
+            f.git(&["rev-parse", "refs/heads/main"]).trim(),
+            remote_main_head
+        );
+        assert_eq!(outcome.updated_branches, vec!["main".to_string()]);
+        // Diverged inactive other preserved untouched
+        assert_eq!(
+            f.git(&["rev-parse", "refs/heads/other"]).trim(),
+            local_other_head
+        );
+        // Hint reports 1 incoming commit from main to dev
+        let hint = outcome.base_sync_hint.expect("expected base_sync_hint");
+        assert_eq!(hint.remote, "origin");
+        assert_eq!(hint.base_branch, "main");
+        assert_eq!(hint.current_branch, "dev");
+        assert_eq!(hint.incoming, 1);
+        assert!(hint.base_updated);
     }
 }

@@ -20,8 +20,10 @@ type Props = {
   active: boolean;
   repoId: string;
   initialBranch?: string | null;
+  refreshKey?: number;
   onLock: (value: boolean) => void;
   onUpdated: () => Promise<boolean>;
+  onOpenSyncBase?: () => void;
 };
 const message = (error: unknown) =>
   typeof error === "object" && error && "message" in error
@@ -32,13 +34,17 @@ export default function BranchesPanel({
   active,
   repoId,
   initialBranch,
+  refreshKey,
   onLock,
   onUpdated,
+  onOpenSyncBase,
 }: Props) {
   const [state, setState] = useState<BranchesState | null>(null);
   const [name, setName] = useState("");
   const [selected, setSelected] = useState("");
   const [rename, setRename] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState("");
+  const [forceDelete, setForceDelete] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -52,13 +58,20 @@ export default function BranchesPanel({
   const request = useRef(0);
   const flight = useRef(false);
   const renameInput = useRef<HTMLInputElement>(null);
+  const deleteConfirmButton = useRef<HTMLButtonElement>(null);
+  const lastRefreshKey = useRef(refreshKey);
   const allowed = !!state?.trusted && !state.restriction && !busy && !loading;
   const branch = state?.branches.find((item) => item.name === selected);
+  const branchToDelete = state?.branches.find(
+    (item) => item.name === deleteTarget,
+  );
 
   async function reload() {
     setConfirmRebase(false);
     setMergePreview(null);
     setRebasePreview(null);
+    setDeleteTarget("");
+    setForceDelete(false);
     const sequence = ++request.current;
     setLoading(true);
     setState(null);
@@ -94,6 +107,13 @@ export default function BranchesPanel({
       request.current++;
     };
   }, [active, repoId]);
+  useEffect(() => {
+    if (refreshKey === lastRefreshKey.current) return;
+    lastRefreshKey.current = refreshKey;
+    if (active) {
+      void reload();
+    }
+  }, [active, refreshKey]);
 
   async function reviewMerge(source: string) {
     if (flight.current || !allowed || !state) return;
@@ -106,6 +126,8 @@ export default function BranchesPanel({
     setNotice("");
     setMergePreview(null);
     setRebasePreview(null);
+    setDeleteTarget("");
+    setForceDelete(false);
     emitActivity({
       id: activityId,
       label: `Revisando merge de ${source}`,
@@ -141,6 +163,8 @@ export default function BranchesPanel({
     setNotice("");
     setMergePreview(null);
     setRebasePreview(null);
+    setDeleteTarget("");
+    setForceDelete(false);
     emitActivity({
       id: activityId,
       label: `Revisando rebase sobre ${base}`,
@@ -183,7 +207,11 @@ export default function BranchesPanel({
       repoId,
       operation,
       status: "progress",
-      title: edit ? "Actualizando rama" : "Autorizando repositorio",
+      title: edit
+        ? edit.kind === "delete"
+          ? "Eliminando rama"
+          : "Actualizando rama"
+        : "Autorizando repositorio",
       destination,
       message: "Aplicando la operación revisada…",
     });
@@ -208,6 +236,8 @@ export default function BranchesPanel({
         setNotice([result.message, result.warning].filter(Boolean).join(" "));
         setName("");
         setRename("");
+        setDeleteTarget("");
+        setForceDelete(false);
         let warning = result.warning ?? "";
         if (!(await onUpdated())) {
           warning = [
@@ -226,7 +256,7 @@ export default function BranchesPanel({
           repoId,
           operation,
           status: warning ? "warning" : "confirmed",
-          title: "Rama actualizada",
+          title: edit.kind === "delete" ? "Rama eliminada" : "Rama actualizada",
           destination,
           message: result.message,
           warning: warning || undefined,
@@ -240,7 +270,11 @@ export default function BranchesPanel({
         repoId,
         operation,
         status: "error",
-        title: edit ? "Rama no actualizada" : "Autorización no completada",
+        title: edit
+          ? edit.kind === "delete"
+            ? "Rama no eliminada"
+            : "Rama no actualizada"
+          : "Autorización no completada",
         destination,
         message: text,
       });
@@ -420,16 +454,28 @@ export default function BranchesPanel({
             <h1>Ramas locales</h1>
             <p>Organiza tu trabajo desde el commit actual</p>
           </div>
-          <button
-            className="button"
-            disabled={busy || loading}
-            onClick={() => {
-              setError("");
-              void reload();
-            }}
-          >
-            Actualizar ramas
-          </button>
+          <div className="branch-heading-actions">
+            {onOpenSyncBase && (
+              <button
+                type="button"
+                className="button"
+                disabled={busy || loading}
+                onClick={onOpenSyncBase}
+              >
+                Sincronizar rama base…
+              </button>
+            )}
+            <button
+              className="button"
+              disabled={busy || loading}
+              onClick={() => {
+                setError("");
+                void reload();
+              }}
+            >
+              Actualizar ramas
+            </button>
+          </div>
         </div>
         <div className="remote-body">
           {error && (
@@ -561,12 +607,34 @@ export default function BranchesPanel({
                         onClick={() => {
                           setSelected(item.name);
                           setRename("");
+                          setDeleteTarget("");
+                          setForceDelete(false);
                           requestAnimationFrame(() =>
                             renameInput.current?.focus(),
                           );
                         }}
                       >
                         Renombrar
+                      </button>
+                      <button
+                        className="button danger"
+                        aria-label={`Eliminar ${item.name}`}
+                        aria-pressed={deleteTarget === item.name}
+                        disabled={!allowed || item.name === state.current}
+                        onClick={() => {
+                          setDeleteTarget(item.name);
+                          setForceDelete(false);
+                          setSelected("");
+                          setMergePreview(null);
+                          setRebasePreview(null);
+                          setError("");
+                          setNotice("");
+                          requestAnimationFrame(() =>
+                            deleteConfirmButton.current?.focus(),
+                          );
+                        }}
+                      >
+                        Eliminar
                       </button>
                     </div>
                   </li>
@@ -839,6 +907,79 @@ export default function BranchesPanel({
                 Renombrar rama
               </button>
             </form>
+          </section>
+          <section
+            className="remote-form"
+            aria-label="Confirmar eliminación de rama"
+            hidden={!branchToDelete}
+          >
+            <h3>Eliminar rama</h3>
+            {branchToDelete && (
+              <>
+                <p>
+                  Rama: <strong>{branchToDelete.name}</strong> · Commit{" "}
+                  <code>{branchToDelete.hash.slice(0, 8)}</code>
+                </p>
+                {branchToDelete.merged === false ? (
+                  <DialogBanner variant="warning" role="alert">
+                    Esta rama tiene commits que no están fusionados en la rama
+                    actual. Eliminarla puede hacer inaccesibles esos commits.
+                  </DialogBanner>
+                ) : branchToDelete.merged === true ? (
+                  <p>
+                    Esta rama ya está fusionada en la rama actual y puede
+                    eliminarse de forma segura.
+                  </p>
+                ) : (
+                  <p>
+                    Se eliminará la referencia local. Git impedirá eliminarla si
+                    tiene commits sin fusionar salvo que marques forzar
+                    eliminación.
+                  </p>
+                )}
+                <label className="branch-delete-force">
+                  <input
+                    type="checkbox"
+                    checked={forceDelete}
+                    disabled={busy}
+                    onChange={(event) => setForceDelete(event.target.checked)}
+                  />{" "}
+                  Forzar eliminación aunque tenga commits sin fusionar (-D)
+                </label>
+                <div className="branch-delete-actions">
+                  <button
+                    ref={deleteConfirmButton}
+                    type="button"
+                    className="button danger"
+                    disabled={
+                      !allowed ||
+                      !branchToDelete ||
+                      (branchToDelete.merged === false && !forceDelete)
+                    }
+                    onClick={() =>
+                      void perform({
+                        kind: "delete",
+                        name: branchToDelete.name,
+                        force: forceDelete,
+                      })
+                    }
+                  >
+                    Confirmar eliminación de {branchToDelete.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setDeleteTarget("");
+                      setForceDelete(false);
+                    }}
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </>
+            )}
           </section>
         </div>
       </aside>

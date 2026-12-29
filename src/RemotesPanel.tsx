@@ -4,7 +4,12 @@ import { ReloadIcon } from "@radix-ui/react-icons";
 import DialogBanner from "./DialogBanner";
 import SshAccounts from "./SshAccountsPanel";
 import { withSshHost } from "./sshAccounts";
-import type { RemoteInfo, RemotesState, RemoteOperationResult } from "./types";
+import type {
+  BaseSyncHint,
+  RemoteInfo,
+  RemotesState,
+  RemoteOperationResult,
+} from "./types";
 import { emitOperation, nextOperationId } from "./operations";
 
 type Props = {
@@ -14,6 +19,7 @@ type Props = {
   onLock: (value: boolean) => void;
   onUpdated: () => Promise<boolean>;
   onPull?: () => void;
+  onOpenSyncBase?: () => void;
 };
 type Draft = {
   kind: "add" | "update";
@@ -31,6 +37,7 @@ export default function RemotesPanel({
   onLock,
   onUpdated,
   onPull,
+  onOpenSyncBase,
 }: Props) {
   const [state, setState] = useState<RemotesState | null>(null);
   const [selected, setSelected] = useState("");
@@ -38,6 +45,7 @@ export default function RemotesPanel({
     [loading, setLoading] = useState(false);
   const [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [baseSyncHint, setBaseSyncHint] = useState<BaseSyncHint | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [confirm, setConfirm] = useState<"fetch" | "remove" | "save" | null>(
     null,
@@ -75,6 +83,7 @@ export default function RemotesPanel({
     }
   }
   useEffect(() => {
+    setBaseSyncHint(null);
     if (active) void reload();
     return () => {
       request.current++;
@@ -100,6 +109,7 @@ export default function RemotesPanel({
     onLock(true);
     setError("");
     setNotice("");
+    setBaseSyncHint(null);
     emitOperation({
       id: operationId,
       repoId,
@@ -140,6 +150,9 @@ export default function RemotesPanel({
       });
       accept(result.state);
       setNotice([result.message, result.warning].filter(Boolean).join(" "));
+      if (fetchName && result.baseSyncHint) {
+        setBaseSyncHint(result.baseSyncHint);
+      }
       if (command === "edit_remote") {
         setFetched({});
         setDraft(null);
@@ -260,6 +273,58 @@ export default function RemotesPanel({
               dismissLabel="Cerrar aviso"
             >
               {notice}
+            </DialogBanner>
+          )}
+          {baseSyncHint && (
+            <DialogBanner
+              variant="warning"
+              role="status"
+              onDismiss={() => setBaseSyncHint(null)}
+              dismissLabel="Cerrar aviso de rama base"
+              actions={
+                <>
+                  {onOpenSyncBase && (
+                    <button
+                      type="button"
+                      className="button primary"
+                      disabled={busy || loading}
+                      onClick={() => {
+                        setBaseSyncHint(null);
+                        onOpenSyncBase();
+                      }}
+                    >
+                      Sincronizar {baseSyncHint.currentBranch} con{" "}
+                      {baseSyncHint.baseBranch}…
+                    </button>
+                  )}
+                  {onPull && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={busy || loading}
+                      onClick={() => {
+                        setBaseSyncHint(null);
+                        onPull();
+                      }}
+                    >
+                      Ir a Pull
+                    </button>
+                  )}
+                </>
+              }
+            >
+              <strong>
+                {baseSyncHint.baseBranch} tiene {baseSyncHint.incoming}{" "}
+                {baseSyncHint.incoming === 1
+                  ? "commit nuevo"
+                  : "commits nuevos"}{" "}
+                sin integrar en {baseSyncHint.currentBranch}.
+              </strong>{" "}
+              {baseSyncHint.baseUpdated
+                ? `Tu rama local ${baseSyncHint.baseBranch} ya avanzó por fast-forward.`
+                : `Tu rama local ${baseSyncHint.baseBranch} no se movió automáticamente.`}{" "}
+              Integra {baseSyncHint.baseBranch} en {baseSyncHint.currentBranch}{" "}
+              para mantener tus PRs actualizados.
             </DialogBanner>
           )}
           {loading && <p role="status">Leyendo configuración local…</p>}
@@ -542,8 +607,10 @@ export default function RemotesPanel({
                     {remote?.fetchUrls.join(" · ")}
                   </code>
                   <p>
-                    Descargar objetos y actualizar referencias remotas de ramas.
-                    No fusiona, no publica ni elimina referencias obsoletas.
+                    Descargar objetos, actualizar referencias remotas y avanzar
+                    por fast-forward seguro las ramas locales inactivas con
+                    seguimiento en este remoto (por ejemplo <code>main</code>).
+                    No cambia tu rama activa, no fusiona ni elimina referencias.
                   </p>
                   {pendingChangesCount > 0 && (
                     <p className="remote-pending-note" role="status">

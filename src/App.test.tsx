@@ -2935,3 +2935,191 @@ it("muestra repositorios recientes y fijados en la bienvenida sin barras deshabi
     expect(api).toHaveBeenCalledWith("open_repository", { path: repo.path }),
   );
 });
+
+it("navega a Ramas desde el panel lateral y permite cambiar de rama directamente desde ahí", async () => {
+  const fallback = api.getMockImplementation()!;
+  const hashA = "a".repeat(40);
+  const hashB = "b".repeat(40);
+  let activeBranch = "main";
+  let restriction: string | null = null;
+  const branchedRepo = () => ({
+    ...structuredClone(repo),
+    head: activeBranch === "main" ? hashA : hashB,
+    branch: activeBranch,
+    refs: [
+      { name: "refs/heads/main", hash: hashA, kind: "branch" as const },
+      { name: "refs/heads/feature/ui", hash: hashB, kind: "branch" as const },
+    ],
+  });
+  api.mockImplementation(async (command, args) => {
+    if (command === "open_repository" || command === "refresh_repository") {
+      return branchedRepo();
+    }
+    if (command === "read_branches") {
+      return {
+        token: "branch-token",
+        trusted: true,
+        current: activeBranch,
+        head: activeBranch === "main" ? hashA : hashB,
+        branches: [
+          { name: "main", hash: hashA, merged: true },
+          { name: "feature/ui", hash: hashB, merged: false },
+        ],
+        restriction,
+      };
+    }
+    if (command === "edit_branch") {
+      const payload = args as {
+        edit: { kind: string; name: string };
+      };
+      if (payload.edit.kind === "switch") {
+        activeBranch = payload.edit.name;
+        return { message: `Rama activa: ${activeBranch}.`, warning: null };
+      }
+    }
+    return fallback(command, args);
+  });
+
+  await opened();
+
+  // Cambiar a feature/ui desde el botón rápido en el sidebar
+  const sidebarSections = document.querySelector(
+    ".sidebar-sections",
+  ) as HTMLElement;
+  await userEvent.click(
+    within(sidebarSections).getByRole("button", {
+      name: "Cambiar a feature/ui",
+    }),
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".toolbar-branch")?.textContent).toBe(
+      "feature/ui",
+    ),
+  );
+  expect(api).toHaveBeenCalledWith("edit_branch", {
+    id: repo.id,
+    token: "branch-token",
+    edit: { kind: "switch", name: "feature/ui" },
+  });
+  expect(await screen.findByText("Rama activa: feature/ui.")).toBeTruthy();
+
+  // Cambiar de vuelta a main desde el menú contextual del sidebar
+  const mainBtn = within(sidebarSections).getByRole("button", {
+    name: /^main/,
+  });
+  fireEvent.contextMenu(mainBtn, { clientX: 40, clientY: 120 });
+  const refMenu = await screen.findByRole("menu", { name: "Acciones de main" });
+  await userEvent.click(
+    within(refMenu).getByRole("menuitem", { name: "Cambiar a main" }),
+  );
+  await waitFor(() =>
+    expect(document.querySelector(".toolbar-branch")?.textContent).toBe("main"),
+  );
+  await screen.findByText("Rama activa: main.");
+  await waitFor(() =>
+    expect(
+      (
+        within(sidebarSections).getByRole("button", {
+          name: "Cambiar a feature/ui",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false),
+  );
+
+  // Con cambios pendientes, cambiar desde el sidebar muestra la restricción sin invocar edit_branch
+  const callsBefore = api.mock.calls.filter(
+    ([cmd]) => cmd === "edit_branch",
+  ).length;
+  restriction = "Guarda tus cambios en un commit antes de gestionar ramas.";
+  await userEvent.click(
+    within(sidebarSections).getByRole("button", {
+      name: "Cambiar a feature/ui",
+    }),
+  );
+  const alerts = await screen.findAllByRole("alert");
+  expect(
+    alerts.some((el) =>
+      el.textContent?.includes(
+        "Guarda tus cambios en un commit antes de gestionar ramas.",
+      ),
+    ),
+  ).toBe(true);
+  expect(api.mock.calls.filter(([cmd]) => cmd === "edit_branch")).toHaveLength(
+    callsBefore,
+  );
+
+  // Ir a la pantalla de Gestionar ramas desde el sidebar
+  await userEvent.click(
+    within(sidebarSections).getByRole("button", {
+      name: "Gestionar ramas…",
+    }),
+  );
+  expect(
+    screen
+      .getByRole("region", { name: "Ramas locales" })
+      .hasAttribute("hidden"),
+  ).toBe(false);
+});
+
+it("abre Sincronizar rama base con Ctrl+Shift+M (solo fuera de inputs) y desde la Paleta de comandos", async () => {
+  const fallback = api.getMockImplementation()!;
+  api.mockImplementation(async (command, args) => {
+    if (command === "read_sync_base_options") {
+      return {
+        token: "sync-base-tok",
+        trusted: true,
+        currentBranch: "feature/pr",
+        branches: ["main", "feature/pr"],
+        defaultBaseBranch: "main",
+        remotes: [{ name: "origin", url: "https://example.invalid/repo.git" }],
+        defaultRemote: "origin",
+        restriction: null,
+        integrationRestriction: null,
+        pendingChanges: 0,
+      };
+    }
+    return fallback(command, args);
+  });
+
+  await opened();
+
+  // Dentro de un input no debe disparar el atajo
+  const searchInput = screen.getByRole("textbox", {
+    name: "Buscar en commits cargados",
+  });
+  searchInput.focus();
+  fireEvent.keyDown(searchInput, { key: "M", ctrlKey: true, shiftKey: true });
+  expect(
+    screen.queryByRole("heading", { name: "Sincronizar rama base" }),
+  ).toBeNull();
+
+  // Fuera de inputs abre el diálogo con Ctrl+Shift+M
+  fireEvent.keyDown(window, { key: "m", ctrlKey: true, shiftKey: true });
+  expect(
+    await screen.findByRole("heading", { name: "Sincronizar rama base" }),
+  ).toBeTruthy();
+  expect(api).toHaveBeenCalledWith("read_sync_base_options", { id: repo.id });
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "Cerrar sincronización de rama base" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("heading", { name: "Sincronizar rama base" }),
+    ).toBeNull(),
+  );
+
+  // También aparece en la Paleta de comandos
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const palette = await screen.findByRole("dialog", {
+    name: "Paleta de comandos",
+  });
+  await userEvent.click(
+    within(palette).getByRole("option", {
+      name: /Sincronizar rama base \(sync-pr\)/,
+    }),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Sincronizar rama base" }),
+  ).toBeTruthy();
+});

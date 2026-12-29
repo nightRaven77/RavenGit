@@ -9,6 +9,7 @@ export type OperationKey =
   | "remote"
   | "fetch"
   | "pull"
+  | "syncBase"
   | "push"
   | "tag"
   | "publishTag"

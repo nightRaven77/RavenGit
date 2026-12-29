@@ -25,6 +25,7 @@ const operations: Record<OperationKey, string> = {
   remote: "Gestionar remoto",
   fetch: "Fetch",
   pull: "Pull",
+  syncBase: "Sincronizar rama base",
   push: "Push",
   tag: "Crear etiqueta",
   publishTag: "Publicar etiqueta",

@@ -460,3 +460,112 @@ it("muestra estado obsoleto y relee las ramas sin reintentar", async () => {
     api.mock.calls.filter(([command]) => command === "edit_branch"),
   ).toHaveLength(1);
 });
+
+it("elimina una rama fusionada tras confirmación explícita y bloquea eliminar la rama activa", async () => {
+  api.mockImplementation(async (command) => {
+    if (command === "read_branches")
+      return {
+        ...structuredClone(state),
+        branches: [
+          { name: "main", hash: "a".repeat(40), merged: true },
+          { name: "feature/uno", hash: "b".repeat(40), merged: true },
+        ],
+      };
+    if (command === "edit_branch")
+      return { message: "Rama feature/uno eliminada.", warning: null };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const { onUpdated } = mount();
+  const user = userEvent.setup();
+
+  const deleteMain = await screen.findByRole("button", {
+    name: "Eliminar main",
+  });
+  expect((deleteMain as HTMLButtonElement).disabled).toBe(true);
+
+  await user.click(
+    screen.getByRole("button", { name: "Eliminar feature/uno" }),
+  );
+  expect(api.mock.calls.some(([command]) => command === "edit_branch")).toBe(
+    false,
+  );
+  await screen.findByText(/ya está fusionada en la rama actual/);
+
+  await user.click(
+    screen.getByRole("button", {
+      name: "Confirmar eliminación de feature/uno",
+    }),
+  );
+
+  await waitFor(() => expect(onUpdated).toHaveBeenCalledOnce());
+  expect(api).toHaveBeenCalledWith("edit_branch", {
+    id: "fixture",
+    token: state.token,
+    edit: { kind: "delete", name: "feature/uno", force: false },
+  });
+  expect(
+    api.mock.calls.filter(([command]) => command === "edit_branch"),
+  ).toHaveLength(1);
+});
+
+it("exige marcar forzar eliminación para ramas no fusionadas y permite cancelar sin cambios", async () => {
+  api.mockImplementation(async (command) => {
+    if (command === "read_branches")
+      return {
+        ...structuredClone(state),
+        branches: [
+          { name: "main", hash: "a".repeat(40), merged: true },
+          { name: "feature/uno", hash: "b".repeat(40), merged: false },
+        ],
+      };
+    if (command === "edit_branch")
+      return { message: "Rama feature/uno eliminada.", warning: null };
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  mount();
+  const user = userEvent.setup();
+
+  await user.click(
+    await screen.findByRole("button", { name: "Eliminar feature/uno" }),
+  );
+  expect(
+    await screen.findByText(/commits que no están fusionados/),
+  ).toBeTruthy();
+
+  const confirmBtn = screen.getByRole("button", {
+    name: "Confirmar eliminación de feature/uno",
+  }) as HTMLButtonElement;
+  expect(confirmBtn.disabled).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Cancelar" }));
+  expect(
+    screen.queryByRole("button", {
+      name: "Confirmar eliminación de feature/uno",
+    }),
+  ).toBeNull();
+  expect(api.mock.calls.some(([command]) => command === "edit_branch")).toBe(
+    false,
+  );
+
+  await user.click(
+    screen.getByRole("button", { name: "Eliminar feature/uno" }),
+  );
+  await user.click(
+    screen.getByRole("checkbox", {
+      name: /Forzar eliminación aunque tenga commits sin fusionar/,
+    }),
+  );
+  const enabledConfirm = screen.getByRole("button", {
+    name: "Confirmar eliminación de feature/uno",
+  }) as HTMLButtonElement;
+  expect(enabledConfirm.disabled).toBe(false);
+  await user.click(enabledConfirm);
+
+  await waitFor(() =>
+    expect(api).toHaveBeenCalledWith("edit_branch", {
+      id: "fixture",
+      token: state.token,
+      edit: { kind: "delete", name: "feature/uno", force: true },
+    }),
+  );
+});

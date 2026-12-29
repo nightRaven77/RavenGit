@@ -44,6 +44,8 @@ import {
   type TabEntry,
 } from "./appHelpers";
 import type {
+  BranchOutcome,
+  BranchesState,
   Commit,
   CommitDiff,
   CommitFile,
@@ -146,11 +148,13 @@ const ActivityDialog = lazy(() => import("./ActivityDialog"));
 const ShortcutsDialog = lazy(() => import("./ShortcutsDialog"));
 const QuickGuideDialog = lazy(() => import("./QuickGuideDialog"));
 const PullRequestsDialog = lazy(() => import("./PullRequestsDialog"));
+const SyncBaseDialog = lazy(() => import("./SyncBaseDialog"));
 import MovePathDialog from "./MovePathDialog";
 import { buildTributaryItems } from "./historyGroups";
 import {
   activityEvent,
   emitActivity,
+  emitOperation,
   formatElapsed,
   nextOperationId,
   operationEvent,
@@ -295,6 +299,7 @@ function App() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [quickGuideOpen, setQuickGuideOpen] = useState(false);
   const [prDialogOpen, setPrDialogOpen] = useState(false);
+  const [syncBaseOpen, setSyncBaseOpen] = useState(false);
   const [movePathOpen, setMovePathOpen] = useState(false);
   const [pullRequestsByRepo, setPullRequestsByRepo] = useState<
     Record<string, PullRequestItem[]>
@@ -302,6 +307,8 @@ function App() {
   const [welcomeRepos, setWelcomeRepos] = useState<LibraryEntry[]>([]);
   const [welcomeRefreshTick, setWelcomeRefreshTick] = useState(0);
   const [branchPreselect, setBranchPreselect] = useState<string | null>(null);
+  const [switchingBranch, setSwitchingBranch] = useState<string | null>(null);
+  const [branchesRevision, setBranchesRevision] = useState(0);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -592,6 +599,7 @@ function App() {
     setCompareAnchor(null);
     setSnapshotsOpen(false);
     setLfsSubmodulesOpen(false);
+    setSyncBaseOpen(false);
     setUndoPlan(null);
     setUndoError("");
   }
@@ -2149,6 +2157,10 @@ function App() {
           setView("history");
           requestAnimationFrame(() => searchInput.current?.focus());
         }
+      } else if (lower === "m" && e.shiftKey) {
+        if (!repo || inEditable) return;
+        e.preventDefault();
+        if (!writing) setSyncBaseOpen(true);
       } else if (
         !inEditable &&
         (e.key === "1" || e.key === "2" || e.key === "3")
@@ -2272,6 +2284,123 @@ function App() {
       ],
     });
   }
+  async function switchBranchFromSidebar(branchName: string) {
+    if (
+      !repo ||
+      writing ||
+      busy ||
+      switchingBranch ||
+      repo.branch === branchName
+    )
+      return;
+    if (repo.trusted === false) {
+      setTrustPromptRepoId(repo.id);
+      return;
+    }
+    const targetId = repo.id;
+    const operationId = nextOperationId();
+    setSwitchingBranch(branchName);
+    setWriting(true);
+    setError("");
+    setNotice("");
+    emitOperation({
+      id: operationId,
+      repoId: targetId,
+      operation: "branch",
+      status: "progress",
+      title: "Cambiando de rama",
+      destination: branchName,
+      message: "Comprobando estado local antes de cambiar…",
+    });
+    try {
+      const branchState = await invoke<BranchesState>("read_branches", {
+        id: targetId,
+      });
+      if (!branchState.trusted) {
+        setTrustPromptRepoId(targetId);
+        const text = "Autoriza este repositorio antes de cambiar de rama.";
+        setError(text);
+        emitOperation({
+          id: operationId,
+          repoId: targetId,
+          operation: "branch",
+          status: "error",
+          title: "No se pudo cambiar de rama",
+          destination: branchName,
+          message: text,
+        });
+        return;
+      }
+      if (branchState.restriction) {
+        setError(branchState.restriction);
+        emitOperation({
+          id: operationId,
+          repoId: targetId,
+          operation: "branch",
+          status: "error",
+          title: "No se pudo cambiar de rama",
+          destination: branchName,
+          message: branchState.restriction,
+        });
+        return;
+      }
+      if (branchState.current === branchName) {
+        await refresh(historyScope, false, true);
+        emitOperation({
+          id: operationId,
+          repoId: targetId,
+          operation: "branch",
+          status: "confirmed",
+          title: "Rama actualizada",
+          destination: branchName,
+          message: `Ya estás en la rama ${branchName}.`,
+        });
+        return;
+      }
+      const result = await invoke<BranchOutcome>("edit_branch", {
+        id: targetId,
+        token: branchState.token,
+        edit: { kind: "switch", name: branchName },
+      });
+      const refreshed = await refresh(historyScope, false, true);
+      setBranchesRevision((value) => value + 1);
+      let warning = result.warning ?? "";
+      if (!refreshed) {
+        warning = [
+          warning,
+          "El historial no pudo actualizarse. Actualiza la vista sin repetir el cambio de rama.",
+        ]
+          .filter(Boolean)
+          .join(" ");
+      }
+      emitOperation({
+        id: operationId,
+        repoId: targetId,
+        operation: "branch",
+        status: warning ? "warning" : "confirmed",
+        title: "Rama actualizada",
+        destination: branchName,
+        message: result.message,
+        warning: warning || undefined,
+      });
+    } catch (reason) {
+      const text = errorText(reason);
+      setError(text);
+      emitOperation({
+        id: operationId,
+        repoId: targetId,
+        operation: "branch",
+        status: "error",
+        title: "No se pudo cambiar de rama",
+        destination: branchName,
+        message: text,
+      });
+      await refresh(historyScope, false, false, true);
+    } finally {
+      setWriting(false);
+      setSwitchingBranch(null);
+    }
+  }
   function openRefContextMenu(refItem: GitRef, x: number, y: number) {
     const label = refName(refItem.name);
     const items: ContextMenuItem[] = [
@@ -2290,6 +2419,14 @@ function App() {
       });
     }
     if (refItem.kind === "branch") {
+      if (label !== repo?.branch) {
+        items.push({
+          id: "switch",
+          label: `Cambiar a ${label}`,
+          disabled: busy || loadingMore || writing || switchingBranch !== null,
+          onSelect: () => void switchBranchFromSidebar(label),
+        });
+      }
       items.push({
         id: "manage",
         label: "Gestionar en Ramas…",
@@ -2407,6 +2544,22 @@ function App() {
         label: "Ir a Ramas, Merge y Rebase",
         disabled: !repo || writing,
         onSelect: () => setView("branches"),
+      },
+      {
+        id: "sync-base",
+        category: "Git",
+        label: "Sincronizar rama base (sync-pr)…",
+        shortcut: "⌘⇧M",
+        keywords: [
+          "sync-pr",
+          "main",
+          "merge",
+          "fetch",
+          "pr",
+          "actualizar base",
+        ],
+        disabled: !repo || writing,
+        onSelect: () => setSyncBaseOpen(true),
       },
       {
         id: "view-remotes",
@@ -3178,6 +3331,35 @@ function App() {
             onClose={() => setPrDialogOpen(false)}
           />
         )}
+        {repo && syncBaseOpen && (
+          <SyncBaseDialog
+            key={`sync-base:${repo.id}`}
+            repoId={repo.id}
+            onClose={() => setSyncBaseOpen(false)}
+            onLock={setWriting}
+            onUpdated={async () => {
+              const ok = await refresh();
+              setBranchesRevision((value) => value + 1);
+              return ok;
+            }}
+            onGoChanges={() => {
+              setSyncBaseOpen(false);
+              setView("changes");
+            }}
+            onOpenStash={() => {
+              setSyncBaseOpen(false);
+              setStashOpen(true);
+            }}
+            onGoBranches={() => {
+              setSyncBaseOpen(false);
+              setView("branches");
+            }}
+            onAuthorize={() => {
+              setSyncBaseOpen(false);
+              setTrustPromptRepoId(repo.id);
+            }}
+          />
+        )}
       </Suspense>
       <div className="app-header">
         <a className="skip-navigation" href={`#${view}-content`}>
@@ -3375,6 +3557,7 @@ function App() {
           onOpenSnapshots={() => setSnapshotsOpen(true)}
           onOpenLfsSubmodules={() => setLfsSubmodulesOpen(true)}
           onOpenPullRequests={() => setPrDialogOpen(true)}
+          onOpenSyncBase={() => setSyncBaseOpen(true)}
           prCount={activePullRequests.length}
           onOpenUndo={(direction) => void openUndoPreview(direction)}
           onOpenEnvironment={() => setEnvDialogOpen(true)}
@@ -3384,6 +3567,14 @@ function App() {
           onOpenRefContextMenu={openRefContextMenu}
           onOpenRepositoryPath={(path) => void openRepositoryPath(path)}
           onOpenWorktreeContextMenu={openWorktreeContextMenu}
+          switchingBranch={switchingBranch}
+          onSwitchBranch={(branchName) =>
+            void switchBranchFromSidebar(branchName)
+          }
+          onManageBranches={() => {
+            setBranchPreselect(null);
+            setView("branches");
+          }}
         />
       )}
       {repo && (
@@ -3420,8 +3611,13 @@ function App() {
             repoId={repo.id}
             pendingChangesCount={wip?.trusted ? wip.total : 0}
             onLock={setWriting}
-            onUpdated={refresh}
+            onUpdated={async () => {
+              const ok = await refresh();
+              setBranchesRevision((value) => value + 1);
+              return ok;
+            }}
             onPull={() => goSync("pull")}
+            onOpenSyncBase={() => setSyncBaseOpen(true)}
           />
           <PushPanel
             key={`push-${repo.id}`}
@@ -3437,7 +3633,11 @@ function App() {
             active={view === "pull"}
             repoId={repo.id}
             onLock={setWriting}
-            onUpdated={refresh}
+            onUpdated={async () => {
+              const ok = await refresh();
+              setBranchesRevision((value) => value + 1);
+              return ok;
+            }}
             onBranches={() => setView("branches")}
             onChanges={() => setView("changes")}
             onStash={() => setStashOpen(true)}
@@ -3447,8 +3647,10 @@ function App() {
             active={view === "branches"}
             repoId={repo.id}
             initialBranch={branchPreselect}
+            refreshKey={branchesRevision}
             onLock={setWriting}
             onUpdated={refresh}
+            onOpenSyncBase={() => setSyncBaseOpen(true)}
           />
         </Suspense>
       )}

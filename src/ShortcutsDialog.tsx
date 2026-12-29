@@ -102,6 +102,12 @@ function buildShortcutGroups(mac: boolean): ShortcutGroup[] {
           keywords: ["fetch", "pull", "push", "remotos"],
         },
         {
+          id: "sync-base",
+          label: "Sincronizar rama base e integrar en rama actual (sync-pr)",
+          keys: [`${shiftMod}M`],
+          keywords: ["sync", "pr", "main", "merge", "fetch", "rama base"],
+        },
+        {
           id: "new-tab",
           label: "Abrir repositorio en nueva pestaña",
           keys: [`${mod}T`],

@@ -1,7 +1,7 @@
 use crate::{
     amend, conflict_edit,
     git::{self, GitError, Repository},
-    pull, push, rebase, replay, settings, stash, tag_push, tags, trust, undo, watcher,
+    pull, push, rebase, replay, settings, stash, sync_base, tag_push, tags, trust, undo, watcher,
     worktree_restore,
 };
 use std::{
@@ -17,6 +17,7 @@ pub(crate) struct RepoSession {
     pub(crate) trusted: Arc<Mutex<bool>>,
     pub(crate) push_plan: Arc<Mutex<Option<push::Plan>>>,
     pub(crate) pull_plan: Arc<Mutex<Option<pull::Plan>>>,
+    pub(crate) sync_base_plan: Arc<Mutex<Option<sync_base::Plan>>>,
     pub(crate) rebase_plan: Arc<Mutex<Option<rebase::Preview>>>,
     pub(crate) replay_plan: Arc<Mutex<Option<replay::Plan>>>,
     pub(crate) amend_plan: Arc<Mutex<Option<amend::Plan>>>,
@@ -38,6 +39,7 @@ impl RepoSession {
             trusted: Arc::new(Mutex::new(allowed)),
             push_plan: Arc::new(Mutex::new(None)),
             pull_plan: Arc::new(Mutex::new(None)),
+            sync_base_plan: Arc::new(Mutex::new(None)),
             rebase_plan: Arc::new(Mutex::new(None)),
             replay_plan: Arc::new(Mutex::new(None)),
             amend_plan: Arc::new(Mutex::new(None)),
@@ -61,6 +63,7 @@ impl RepoSession {
         };
         *self.push_plan.lock().map_err(|_| fail())? = None;
         *self.pull_plan.lock().map_err(|_| fail())? = None;
+        *self.sync_base_plan.lock().map_err(|_| fail())? = None;
         *self.rebase_plan.lock().map_err(|_| fail())? = None;
         *self.replay_plan.lock().map_err(|_| fail())? = None;
         *self.amend_plan.lock().map_err(|_| fail())? = None;

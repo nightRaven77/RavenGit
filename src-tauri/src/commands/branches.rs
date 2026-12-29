@@ -43,6 +43,14 @@ pub(crate) async fn edit_branch(
             branches::Edit::Rename { source, name } => {
                 ("branch-rename", format!("Renombrar rama {source} → {name}"))
             }
+            branches::Edit::Delete { name, force } => (
+                "branch-delete",
+                if *force {
+                    format!("Eliminar rama (forzado) {name}")
+                } else {
+                    format!("Eliminar rama {name}")
+                },
+            ),
         };
         let before = undo::capture_ref_state(&s.repo);
         let outcome = branches::edit(&s.repo, &token, edit, allowed)?;
